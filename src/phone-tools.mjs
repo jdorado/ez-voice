@@ -28,5 +28,14 @@ export const TRANSFER_TOOL = {
   run: (call, args) => call.transferSoon(args),
 };
 
-export const toolDefinitions = (config = {}) => Object.entries({...PHONE_TOOLS, ...(config.transfer && {transfer_call: TRANSFER_TOOL})})
+// Declared only on a line with `keypad`: touch tones for a call gate or a phone menu (src/phone-keypad.mjs). `silent`: nothing is asked
+// of the model after it, since what answers a key press is the line itself (the gate connects, or the person picks up).
+export const KEYPAD_TOOL = {
+  silent: true,
+  description: 'Press keys on the phone keypad, heard by the line as touch tones. Use it only when an automated system on the line asks for a key, such as "press any key to continue" or a menu option your instructions name; then stay quiet and let the line answer.',
+  parameters: {type: 'object', properties: {digits: {type: 'string', pattern: '^[0-9*#]{1,20}$', description: 'The keys to press in order, such as "1" or "0#".'}}, required: ['digits'], additionalProperties: false},
+  run: (call, args) => call.pressKeys(args),
+};
+
+export const toolDefinitions = (config = {}) => Object.entries({...PHONE_TOOLS, ...(config.transfer && {transfer_call: TRANSFER_TOOL}), ...(config.keypad && {press_key: KEYPAD_TOOL})})
   .map(([name, {description, parameters}]) => ({type: 'function', name, description, parameters})).concat(config.information?.tools ?? []);

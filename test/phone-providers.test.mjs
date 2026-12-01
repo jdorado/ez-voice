@@ -266,6 +266,50 @@ test('elevenlabs: skipVoicemail closes an outbound call whose first turn is a ma
   assert.throws(() => validatePhoneConfig({...base, apiKey: keys.gemini, provider: 'gemini', skipVoicemail: true}), /skipVoicemail/);
 });
 
+test('elevenlabs: a reply that speaks a tool name loses the rest of its audio but keeps its tool call; a bracketed tag is left alone', async () => {
+  const c = await call('elevenlabs', {model: 'eleven_realtime_v1_max', idleSeconds: 0}, {fetch: mintOk().fetch});
+  await wait(() => c.socket()); c.socket().receive({type: 'session.created'}); c.socket().receive({type: 'session.updated'});
+  const said = (id, delta) => c.socket().receive({type: 'response.output_audio_transcript.delta', response_id: id, delta});
+  const media = () => c.twilio.sent.filter(m => m.event === 'media').length;
+  try {
+    c.socket().receive({type: 'response.created', response: {id: 'resp_1'}});
+    said('resp_1', '[calm] Thanks, '); said('resp_1', '[end_'); said('resp_1', 'call] talk soon.');
+    modelSpeaks(c.socket(), 0.5, 'resp_1');
+    assert.equal(c.audio.stats.mutedToolSpeech, undefined); const before = media(); assert(before > 0);
+    c.socket().receive({type: 'response.done', response: {id: 'resp_1'}});
+    c.socket().receive({type: 'response.created', response: {id: 'resp_2'}});
+    said('resp_2', 'end_'); said('resp_2', 'call() Great, talk soon.');
+    assert.deepEqual(c.twilio.sent.at(-1), {event: 'clear', streamSid});
+    modelSpeaks(c.socket(), 0.5, 'resp_2');
+    assert.equal(media(), before, 'none of the muted reply reaches the phone');
+    assert.equal(c.audio.stats.mutedToolSpeech.length, 1);
+    c.socket().receive({type: 'response.output_item.done', item: {type: 'function_call', call_id: 'call_1', name: 'end_call', arguments: '{}'}});
+    assert.deepEqual(c.audio.stats.tools, ['end_call']);
+  } finally { c.audio.close('test'); c.socket().close(); await c.audio.done; }
+});
+
+test('press_key: declared only on a keypad line, played as touch tones on the line, and nothing is asked of the model after it', async () => {
+  assert(!createAdapter({...base, provider: 'elevenlabs', apiKey: keys.elevenlabs, model: 'eleven_realtime_v1_max'}).configure().session.tools.some(t => t.name === 'press_key'));
+  const c = await call('elevenlabs', {model: 'eleven_realtime_v1_max', idleSeconds: 0, keypad: true}, {fetch: mintOk().fetch});
+  await wait(() => c.socket()); c.socket().receive({type: 'session.created'}); c.socket().receive({type: 'session.updated'});
+  try {
+    assert(c.socket().events.find(e => e.type === 'session.update').session.tools.some(t => t.name === 'press_key'));
+    const before = c.twilio.sent.length, events = c.socket().events.length;
+    c.socket().receive({type: 'response.output_item.done', item: {type: 'function_call', call_id: 'call_k', name: 'press_key', arguments: '{"digits":"1"}'}});
+    const tones = c.twilio.sent.slice(before).filter(m => m.event === 'media');
+    assert.equal(tones.length, 15, '200 ms of tone and 100 ms of gap in 20 ms frames');
+    const pcm = ulawToPcm(Buffer.from(tones[2].media.payload, 'base64'));
+    assert(rms(pcm) > 4000, 'a tone, not silence');
+    const sent = c.socket().events.slice(events);
+    assert.deepEqual(sent.map(e => e.type), ['conversation.item.create']);
+    assert.deepEqual(JSON.parse(sent[0].item.output), {status: 'pressed', digits: '1'});
+    c.socket().receive({type: 'response.output_item.done', item: {type: 'function_call', call_id: 'call_x', name: 'press_key', arguments: '{"digits":"call me"}'}});
+    assert.deepEqual(JSON.parse(c.socket().events.at(-1).item.output), {error: 'invalid_digits'});
+    assert.deepEqual(c.audio.stats.keys.map(k => k.digits), ['1']);
+  } finally { c.audio.close('test'); c.socket().close(); await c.audio.done; }
+  assert.throws(() => validatePhoneConfig({...base, apiKey: keys.elevenlabs, provider: 'elevenlabs', keypad: 'yes'}), /keypad/);
+});
+
 test('elevenlabs notes: sent as a user item then a response, never over a reply or a speaking caller; a refusal is retried without a second item', () => {
   const adapter = createAdapter({...base, provider: 'elevenlabs', apiKey: keys.elevenlabs, model: 'eleven_realtime_v1_max'});
   adapter.parse({type: 'response.created', response: {id: 'r0'}});

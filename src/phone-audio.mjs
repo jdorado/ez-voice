@@ -1,5 +1,6 @@
 import WebSocket from 'ws';
-import {PHONE_TOOLS, TRANSFER_TOOL, MAX_WHISPER} from './phone-tools.mjs';
+import {PHONE_TOOLS, TRANSFER_TOOL, KEYPAD_TOOL, MAX_WHISPER} from './phone-tools.mjs';
+import {touchTones, KEYPAD} from './phone-keypad.mjs';
 
 // A tool call's arguments arrive as a JSON string (ElevenLabs, GPT-Live) or an object (Gemini).
 const parseArgs = value => { try { const args = typeof value === 'string' ? JSON.parse(value) : value; return args && typeof args === 'object' && !Array.isArray(args) ? args : {}; } catch { return {}; } };
@@ -378,7 +379,7 @@ export class PhoneAudio {
           }
           if (item.start) { this.cancelTools(true); this.turn++; }
           this.callerSpeaking = true; this.stats.inputTranscriptEvents++; this.stopRing('caller');
-        } else { this.callerSpeaking = false; if (this.handover?.heard && String(item.text ?? item.delta ?? '').trim()) this.handover.spoke = true; }
+        } else { this.callerSpeaking = false; if (this.handover?.heard && String(item.text ?? item.delta ?? '').trim()) this.handover.spoke = true; this.muteToolSpeech(item); }
         this.activeAt = Date.now();
         if (item.who === 'caller' && (this.endOnMailbox(item.text) || this.endOnFirstTurnMailbox(item.text))) break;
         if (this.advice) this.coach(item);
@@ -438,13 +439,14 @@ export class PhoneAudio {
         || this.seenTools.has(item.id) || this.seenTools.size >= 64) return;
     this.seenTools.add(item.id);
     if (item.request && this.request && item.request !== this.request) return;
-    const tool = Object.hasOwn(PHONE_TOOLS, item.name) ? PHONE_TOOLS[item.name] : item.name === 'transfer_call' && this.config.transfer ? TRANSFER_TOOL : null;
+    const tool = Object.hasOwn(PHONE_TOOLS, item.name) ? PHONE_TOOLS[item.name] : item.name === 'transfer_call' && this.config.transfer ? TRANSFER_TOOL
+      : item.name === 'press_key' && this.config.keypad ? KEYPAD_TOOL : null;
     const external = !tool && this.config.information?.tools.some(t => t.name === item.name);
     (this.stats.tools ??= []).length < 64 && this.stats.tools.push(tool || external ? item.name : 'unknown');
     if (!external) {
       let output;
       try { output = tool ? tool.run(this, parseArgs(item.args)) : {error: 'unknown_tool'}; } catch { output = {error: 'tool_failed'}; }
-      for (const message of this.adapter.toolResult(item.id, item.name, output, {final: Boolean(tool?.final)})) this.send(message);
+      for (const message of this.adapter.toolResult(item.id, item.name, output, {final: Boolean(tool?.final || tool?.silent)})) this.send(message);
       return;
     }
     // Each asynchronous request belongs to this bridge and this caller turn, never a shared result slot.
@@ -508,6 +510,32 @@ export class PhoneAudio {
     if (Math.max(quiet, held) > 0) return void (this.adviceTimer = setTimeout(() => this.pushAdvice(), Math.max(quiet, held)));
     const note = this.advice.push(this.adapter.constructor.maxAdviceNote);
     if (note) for (const message of this.adapter.adviceMessages(note)) this.send(message);
+  }
+  // A tool's name is never speech. A model that writes one into its reply ("end_call()", live calls 2026-11-27 to 30: "End call." was
+  // heard on five) would say it aloud: the rest of that reply's audio is dropped and what Twilio still holds is cleared, while the reply
+  // itself goes on, so the tool call it carries still arrives. A bracketed tag ("[end_call]") is not spoken and is left alone.
+  muteToolSpeech(item) {
+    if (!item.response || !this.adapter.mute || this.mutedReplies?.has(item.response)) return;
+    const said = this.replyText ??= new Map(), text = ((said.get(item.response) ?? '') + (item.delta ?? item.text ?? '')).slice(-2000);
+    said.set(item.response, text); if (said.size > 8) said.delete(said.keys().next().value);
+    const names = ['end_call', 'transfer_call', 'press_key', ...(this.config.information?.tools ?? []).map(t => t.name)];
+    if (!new RegExp(`\\b(?:${names.join('|')})\\b`, 'i').test(text.replace(/\[[^\]]*(?:\]|$)/g, ' '))) return;
+    (this.mutedReplies ??= new Set()).add(item.response);
+    this.adapter.mute(item.response);
+    this.speakingUntil = this.playedUntil = this.soundUntil = 0;
+    if (this.twilio.readyState === WebSocket.OPEN) this.twilio.send(JSON.stringify({event: 'clear', streamSid: this.config.streamSid}));
+    if ((this.stats.mutedToolSpeech ??= []).length < 8) this.stats.mutedToolSpeech.push({atMs: Date.now() - this.startedAt});
+  }
+  // press_key: the digits go out as touch tones after whatever Twilio is still playing.
+  pressKeys({digits} = {}) {
+    if (typeof digits !== 'string' || !KEYPAD.test(digits)) return {error: 'invalid_digits'};
+    if (this.twilio.readyState !== WebSocket.OPEN) return {error: 'no_line'};
+    const frames = touchTones(digits), now = Date.now();
+    for (const payload of frames) this.twilio.send(JSON.stringify({event: 'media', streamSid: this.config.streamSid, media: {payload}}));
+    this.playedUntil = this.soundUntil = this.speakingUntil = Math.max(this.playedUntil ?? 0, now) + frames.length * 20;
+    this.activeAt = now;
+    if ((this.stats.keys ??= []).length < 16) this.stats.keys.push({atMs: now - this.startedAt, digits});
+    return {status: 'pressed', digits};
   }
   endOnFirstTurnMailbox(text) {
     if (!this.screenFirstTurn || !String(text ?? '').trim()) return false;

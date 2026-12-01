@@ -401,6 +401,21 @@ test('an outbound call opens its speech session while the phone rings and the an
   } finally {ws?.terminate();}
 });
 
+test('a line that screens voicemail still opens its session while the phone rings, and the screen runs on the answered call',async t=>{
+  const {calls,web,sockets,mints,records,answer}=await elevenFixture(t,{skipVoicemail:true});let ws;
+  try {
+    await calls.call({requestId:id,to},web.busy);
+    await wait(()=>sockets[0]?.events.some(event=>event.type==='session.update'));
+    assert.equal(mints.length,1,'minted at dial time');
+    ws=(await answer()).ws;
+    ws.send(JSON.stringify({event:'media',media:{payload:'//8='}}));
+    await wait(()=>sockets[0].events.some(event=>event.type==='input_audio_buffer.append')); // the answer adopted the session
+    sockets[0].receive({type:'conversation.item.input_audio_transcription.completed',transcript:'Please leave a message after the tone.'});
+    await wait(()=>records.length);
+    assert.equal(sockets.length,1);assert.equal(records[0].reason,'voicemail');assert(records[0].preopenMs>=0);
+  } finally {ws?.terminate();}
+});
+
 test('an outbound call that nobody answers closes its pre-opened session and writes no receipt',async t=>{
   const {provider,calls,web,sockets,records}=await elevenFixture(t);
   await calls.call({requestId:id,to},web.busy);

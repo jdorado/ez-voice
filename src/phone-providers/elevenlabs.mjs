@@ -108,7 +108,7 @@ export class ElevenLabsAdapter {
       case 'input_audio_buffer.speech_stopped': this.callerSpeaking = false; return [{type: 'speech', who: 'caller', stop: true}];
       // The caller's words arrive whole per utterance, the model's as it speaks.
       case 'conversation.item.input_audio_transcription.completed': return [{type: 'speech', who: 'caller', text: words(event.transcript)}];
-      case 'response.output_audio_transcript.delta': return [{type: 'speech', who: 'model', delta: words(event.delta)}];
+      case 'response.output_audio_transcript.delta': return [{type: 'speech', who: 'model', delta: words(event.delta), response: event.response_id}];
       case 'response.output_item.done':
         return event.item?.type === 'function_call' ? [{type: 'tool', id: event.item.call_id, name: event.item.name, args: event.item.arguments}] : [];
       case 'error':
@@ -139,6 +139,8 @@ export class ElevenLabsAdapter {
     if (item) messages.push({type: 'conversation.item.truncate', item_id: item, content_index: 0, audio_end_ms: Math.max(0, Math.round(playedMs))});
     return messages;
   }
+  // Drop the rest of a reply's audio without cancelling it, so a tool call it carries still arrives (see `muteToolSpeech`).
+  mute(response) { if (response) this.cancelled.add(response); }
   // A line the bridge already played (a placed call's pre-rendered opener): the model takes it as its own and goes on from there.
   history(text) { return [{type: 'conversation.item.create', item: {type: 'message', role: 'assistant', content: [{type: 'output_text', text}]}}]; }
   toolResult(id, name, output, {final = false} = {}) {
