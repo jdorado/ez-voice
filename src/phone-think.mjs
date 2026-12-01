@@ -10,6 +10,22 @@ async function json(request) {
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
 
+// A line with `cache` keeps the call's fixed prefix (instructions and tools) in a Gemini context cache: the first request goes
+// whole and starts the cache in the background; once it exists, a request with the same prefix names it instead of resending it.
+// The cache outlives the longest call by a minute, then Google drops it.
+function cached(body, bridge, target, fetchImpl) {
+  const {systemInstruction, tools, toolConfig, ...rest} = body;
+  if (!systemInstruction) return body;
+  const prefix = {systemInstruction, ...(tools && {tools}), ...(toolConfig && {toolConfig})}, key = JSON.stringify(prefix);
+  if (bridge.geminiCache?.key === key) return bridge.geminiCache.name ? {...rest, cachedContent: bridge.geminiCache.name} : body;
+  const state = bridge.geminiCache = {key}, url = new URL(target.url), model = /\/models\/([^/:]+)/.exec(url.pathname)?.[1];
+  if (!model) return body;
+  fetchImpl(`${url.origin}/v1beta/cachedContents`, {method: 'POST', redirect: 'error', headers: {...target.headers, 'Content-Type': 'application/json'},
+    body: JSON.stringify({model: `models/${model}`, ...prefix, ttl: `${(bridge.config.maxCallSeconds ?? 180) + 60}s`})})
+    .then(r => r.ok ? r.json() : undefined).then(c => { if (typeof c?.name === 'string') state.name = c.name; }, () => {});
+  return body;
+}
+
 // `bridge` is the call's PhoneAudio: `think(body)` returns the request to send, `adapter.thinkTarget()` where to send it.
 export async function relayThink(request, response, bridge, {fetch: fetchImpl = fetch} = {}) {
   const abort = new AbortController();
@@ -24,7 +40,7 @@ export async function relayThink(request, response, bridge, {fetch: fetchImpl = 
     }
     const target = bridge.adapter.thinkTarget();
     upstream = await fetchImpl(target.url, {method: 'POST', redirect: 'error', signal: abort.signal,
-      headers: {...target.headers, 'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+      headers: {...target.headers, 'Content-Type': 'application/json'}, body: JSON.stringify(bridge.config?.cache ? cached(body, bridge, target, fetchImpl) : body)});
   } catch { if (!response.headersSent) { response.writeHead(abort.signal.aborted ? 499 : 502); response.end(); } return; }
   response.writeHead(upstream.status, {'Content-Type': upstream.headers.get('content-type') ?? 'application/json'});
   try {
