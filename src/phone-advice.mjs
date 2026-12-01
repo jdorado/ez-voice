@@ -23,15 +23,16 @@ export class PhoneAdvice {
     Promise.resolve().then(() => this.run(request, signal)).then(result => {
       if (receipt.status !== 'pending') return;
       receipt.milliseconds = this.now() - began;
-      if (result.status !== 'available') return void (receipt.status = result.status);
+      if (result.status !== 'available') return void Object.assign(receipt, {status: result.status, ...(result.reason && {reason: result.reason})});
       const a = result.advice;
       Object.assign(receipt, {id: a.id, source: a.source, source_revision: a.source_revision, confidence: a.confidence});
       if (turn !== this.turn) return void (receipt.status = 'superseded');
       if (a.id === this.current?.receipt.id) return void (receipt.status = 'unchanged');
       if (this.current?.receipt.status === 'ready') this.current.receipt.status = 'unused';
       this.current = {receipt, text: a.text}; receipt.status = 'ready'; this.onReady();
-    }, () => {
-      if (receipt.status === 'pending') Object.assign(receipt, {status: signal.aborted && !this.closed.signal.aborted ? 'timeout' : 'unavailable', milliseconds: this.now() - began});
+    }, error => {
+      if (receipt.status === 'pending') Object.assign(receipt, {status: signal.aborted && !this.closed.signal.aborted ? 'timeout' : 'unavailable', milliseconds: this.now() - began,
+        ...(typeof error?.message === 'string' && {error: error.message.slice(0, 120)})});
     });
   }
   // The note for the model's next request, if a pick is ready; `attached` once a request carries it.

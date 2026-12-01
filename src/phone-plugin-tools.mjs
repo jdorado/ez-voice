@@ -73,7 +73,7 @@ export function installedAdvice(binding, core) {
           || !/^[a-f0-9]{64}$/.test(a.source_revision) || !Number.isFinite(a.confidence) || a.confidence < 0 || a.confidence > 1) throw Error('Invalid advice result');
       return {status: out.status, advice: {id: a.id, text: a.text, source: a.source, source_revision: a.source_revision, confidence: a.confidence}};
     }
-    return {status: out.status};
+    return {status: out.status, ...(typeof out.reason === 'string' && /^[a-z_]{1,40}$/.test(out.reason) && {reason: out.reason})};
   }};
 }
 
