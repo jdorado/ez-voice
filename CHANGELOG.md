@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- ElevenLabs Realtime: a line with `skipVoicemail` now opens its session while the phone rings like any other (the screen needs no
+  relay); live v20 calls started 1.7 s (p90 3.5 s) after the answer, so callees said "Hello?" twice. A reply that speaks a tool name ("end_call()") loses the rest of its audio and Twilio's queue is cleared,
+  while its tool call still runs (`mutedToolSpeech` on the receipt). `keypad: true` gives the model `press_key({digits})`, played as
+  in-band touch tones, for call gates such as "press any key to continue" (`keys` on the receipt).
+
 - A v4 (Text-to-Dialogue) speech socket no longer ends the call when the model's first words come later than 20 s into it. ElevenLabs
   closes a Dialogue socket that has had no first message in 20 s (1008); the relay now retires an unused socket at 15 s and the first
   reply dials a new one, so a screener's greeting or a callee who talks on does not cost the call (`tts_connection_failed` at about
