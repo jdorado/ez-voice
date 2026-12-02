@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Deepgram: `cache: true` puts the call's fixed prefix (instructions and tools) into a Gemini context cache through the think relay.
+  The first request goes whole and starts the cache; later ones name it (on gemini-3.5-flash-lite a 2.7K-token call prompt was 2,707
+  of 2,710 tokens cached, first token 0.43 to 0.50 s against 0.45 to 0.69 s). The cache lives maxCallSeconds plus a minute. A side
+  coach's note may now be 6,000 characters (was 3,000): Quarre's director notes run about 3,300 and were dropped as `unavailable`. An
+  `unavailable` advice receipt now says why: the coach's `reason`, or the invocation's `error`.
+
 - ElevenLabs Realtime: a line with `skipVoicemail` now opens its session while the phone rings like any other (the screen needs no
   relay); live v20 calls started 1.7 s (p90 3.5 s) after the answer, so callees said "Hello?" twice. A reply that speaks a tool name ("end_call()") loses the rest of its audio and Twilio's queue is cleared,
   while its tool call still runs (`mutedToolSpeech` on the receipt). `keypad: true` gives the model `press_key({digits})`, played as

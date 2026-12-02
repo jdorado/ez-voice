@@ -269,3 +269,28 @@ test('advice is explicit per line and needs the installed binding and a provider
   assert.throws(() => validatePhoneConfig({...base, provider: 'elevenlabs', apiKey: 'sk_' + 'a'.repeat(24), llmApiKey: undefined, ttsApiKey: undefined, advice: true, adviceBinding: binding}), /during a call \(openai, deepgram\)/);
   assert.equal(createAdapter({...base}).settings().agent.think.endpoint.headers['x-goog-api-key'], keys.llmApiKey); // an uncoached line calls Google
 });
+
+test('a cached line starts a Gemini context cache with its first request and names it on the next', async t => {
+  const seen = [];
+  const upstream = createServer((req, res) => {
+    let body = ''; req.on('data', c => body += c); req.on('end', () => {
+      seen.push({path: req.url, body: JSON.parse(body)});
+      if (req.url === '/v1beta/cachedContents') { res.writeHead(200, {'Content-Type': 'application/json'}); return res.end(JSON.stringify({name: 'cachedContents/abc'})); }
+      res.writeHead(200, {'Content-Type': 'text/event-stream'}); res.end('data: {}\n\n');
+    });
+  });
+  await new Promise(r => upstream.listen(0, '127.0.0.1', r)); t.after(() => { upstream.closeAllConnections(); upstream.close(); });
+  const model = `http://127.0.0.1:${upstream.address().port}/v1beta/models/gemini-3.5-flash-lite:streamGenerateContent?alt=sse`;
+  const bridge = {config: {cache: true, maxCallSeconds: 180}, think: body => body, adapter: {thinkTarget: () => ({url: model, headers: {'x-goog-api-key': 'key'}})}};
+  const relay = createServer((req, res) => relayThink(req, res, bridge));
+  await new Promise(r => relay.listen(0, '127.0.0.1', r)); t.after(() => { relay.closeAllConnections(); relay.close(); });
+  const ask = text => fetch(`http://127.0.0.1:${relay.address().port}/think`, {method: 'POST', body: JSON.stringify({...request(text), tools: [{functionDeclarations: []}]})}).then(r => r.text());
+  await ask('hi'); await wait(() => bridge.geminiCache?.name);
+  await ask('who is this?');
+  const [first, cache, second] = [seen.find(s => s.body.contents?.at(-1).parts[0].text === 'hi'), seen.find(s => s.path === '/v1beta/cachedContents'), seen.at(-1)];
+  assert.deepEqual(first.body.systemInstruction, {parts: [{text: 'Persona.'}]});
+  assert.deepEqual(cache.body, {model: 'models/gemini-3.5-flash-lite', systemInstruction: {parts: [{text: 'Persona.'}]}, tools: [{functionDeclarations: []}], ttl: '240s'});
+  assert.deepEqual(second.body, {cachedContent: 'cachedContents/abc', contents: request('who is this?').contents});
+  const {llmApiKey, ttsApiKey, ...plain} = base;
+  assert.throws(() => validatePhoneConfig({...plain, provider: 'elevenlabs', apiKey: 'sk_' + 'a'.repeat(24), cache: true}), /cache must be/);
+});
