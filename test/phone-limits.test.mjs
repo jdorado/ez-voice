@@ -27,8 +27,10 @@ test('a line runs with the shared fields and its own fields only: the first line
 test('configuration refuses what it does not know or cannot keep', () => {
   const refused = (config, pattern) => assert.throws(() => validatePhoneConfig({...shared, ...config}), pattern);
   refused({lines: [{...eleven, answerTone: 'music'}]}, /answerTone/);
-  refused({lines: []}, /1\.\.8/);
-  refused({lines: Array.from({length: 9}, (_, i) => ({...eleven, number: `+1555123001${i}`}))}, /1\.\.8/);
+  refused({lines: []}, /1\.\.32/);
+  const many = n => Array.from({length: n}, (_, i) => ({...eleven, number: `+1555123${String(1000 + i)}`}));
+  assert.equal(validatePhoneConfig({...shared, lines: many(32)}).lines.length, 32);
+  refused({lines: many(33)}, /1\.\.32/);
   refused({lines: [{...eleven, color: 'red'}]}, /Invalid phone line fields/);
   refused({lines: [eleven], number: '+15551230009'}, /Invalid phone configuration fields/); // a top-level line field that disagrees
   refused({lines: [eleven, {...eleven}]}, /own number/);

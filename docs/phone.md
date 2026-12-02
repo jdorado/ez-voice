@@ -37,7 +37,7 @@ test registry for development. Keep credentials and runtime state outside the ag
 }
 ```
 
-One install can serve several numbers: give `lines` (1..8 entries, each with its own `number`, `apiKey`, and optional
+One install can serve several numbers: give `lines` (1..32 entries, each with its own `number`, `apiKey`, and optional
 `provider`, `model`, `voice`, `language`, `instructions` or `instructionsFiles`, `tools`...) instead of those fields at the top level; the
 account, auth token, origin and limits are shared. An inbound call takes the line of the number called; an outbound
 call takes `--from LINE` (default: the first line). An inbound call is answered: once the provider session is ready the
