@@ -110,7 +110,7 @@ export function validatePhoneConfig(config) {
   if (config.contextBinding !== undefined) validateContextBinding(config.contextBinding);
   if (config.transferBinding !== undefined) validateTransferBinding(config.transferBinding);
   const given = config.lines ?? [Object.fromEntries(LINE_KEYS.filter(k => config[k] !== undefined).map(k => [k, config[k]]))];
-  if (!Array.isArray(given) || !given.length || given.length > 8) throw Error('lines must list 1..8 phone lines');
+  if (!Array.isArray(given) || !given.length || given.length > 32) throw Error('lines must list 1..32 phone lines');
   // a top-level instructionsRoot is the default for the lines that read their instructions from files; a line's own wins
   const lines = given.map(line => validateLine(line?.instructionsFiles !== undefined && line.instructionsRoot === undefined && config.instructionsRoot !== undefined ? {...line, instructionsRoot: config.instructionsRoot} : line));
   if (new Set(lines.map(line => line.number)).size !== lines.length) throw Error('Each line needs its own number');
