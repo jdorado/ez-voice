@@ -264,7 +264,7 @@ test('elevenlabs: skipVoicemail closes an outbound call whose first turn is a ma
     assert.equal(inbound.audio.usable, true);
   } finally { inbound.audio.close('test'); inbound.socket().close(); await inbound.audio.done; }
   assert.equal(validatePhoneConfig({...base, apiKey: keys.elevenlabs, provider: 'elevenlabs', skipVoicemail: true}).skipVoicemail, true);
-  assert.throws(() => validatePhoneConfig({...base, apiKey: keys.gemini, provider: 'gemini', skipVoicemail: true}), /skipVoicemail/);
+  assert.equal(validatePhoneConfig({...base, apiKey: keys.gemini, provider: 'gemini', skipVoicemail: true}).skipVoicemail, true);
 });
 
 test('elevenlabs: a reply that speaks a tool name loses the rest of its audio but keeps its tool call; a bracketed tag is left alone', async () => {

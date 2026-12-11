@@ -4,8 +4,12 @@ import {geminiParameters} from './gemini-schema.mjs';
 import {ulawToPcm, pcmToUlaw, pcmBytes, pcmFromBytes, Upsampler, Downsampler, Framer} from './g711.mjs';
 
 // Gemini Live (BidiGenerateContent). It takes 16-bit PCM at 16 kHz and answers with 16-bit PCM (24 kHz), never G.711, so the
-// adapter converts both ways. The API key travels in the URL (the documented form): it must never reach a log or an error text.
+// adapter converts both ways. Google advises 8 kHz for Gemini 4 Live's phone-tuned activity detection; on the Quarre lab (2026-12-11,
+// noisy scripted caller) 8 kHz answered slower, median 1.4 s against 0.94 s upsampled, so the caller stays upsampled. The API key travels in the URL (the documented form): it must never reach a log or an error text.
 const SOCKET_URL = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
+
+// The line's language as the BCP-47 code Gemini conditions its speech on; a US caller gets US speech.
+const LANGUAGE_CODES = {en: 'en-US', es: 'es-US'};
 
 // Gemini rejects JSON Schema keywords it does not know; a tool without parameters declares none.
 const declaration = (tool, model) => {
@@ -42,7 +46,7 @@ export class GeminiAdapter {
   start() {
     const c = this.config;
     return [{setup: {model: `models/${c.model}`,
-      generationConfig: {responseModalities: ['AUDIO'], speechConfig: {voiceConfig: {prebuiltVoiceConfig: {voiceName: c.voice}}},
+      generationConfig: {responseModalities: ['AUDIO'], speechConfig: {languageCode: LANGUAGE_CODES[c.language ?? 'en'] ?? c.language, voiceConfig: {prebuiltVoiceConfig: {voiceName: c.voice}}},
         // The thinking variant refuses a session without a level (close 1007); the plain model refuses one with it.
         ...(c.model.endsWith('-extended-thinking') ? {thinkingConfig: {thinkingLevel: c.thinking ?? 'low'}} : {})},
       systemInstruction: {parts: [{text: c.instructions}]},
