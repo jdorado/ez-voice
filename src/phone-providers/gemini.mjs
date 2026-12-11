@@ -1,11 +1,12 @@
 import {toolDefinitions} from '../phone-tools.mjs';
 import {words} from './transcript.mjs';
 import {geminiParameters} from './gemini-schema.mjs';
-import {ulawToPcm, pcmToUlaw, pcmBytes, pcmFromBytes, Upsampler, Downsampler, Framer} from './g711.mjs';
+import {ulawToPcm, pcmToUlaw, pcmBytes, pcmFromBytes, Downsampler, Framer} from './g711.mjs';
 
-// Gemini Live (BidiGenerateContent). It takes 16-bit PCM at 16 kHz and answers with 16-bit PCM (24 kHz), never G.711, so the
-// adapter converts both ways. Google advises 8 kHz for Gemini 4 Live's phone-tuned activity detection; on the Quarre lab (2026-12-11,
-// noisy scripted caller) 8 kHz answered slower, median 1.4 s against 0.94 s upsampled, so the caller stays upsampled. The API key travels in the URL (the documented form): it must never reach a log or an error text.
+// Gemini Live (BidiGenerateContent). It takes 16-bit PCM and answers with 16-bit PCM (24 kHz), never G.711, so the adapter converts
+// both ways. The caller goes in at the phone's own 8 kHz, as Google advises for Gemini 4 Live's phone-tuned activity detection (short
+// replies, barge-in): upsampled to 16 kHz, a real phone's short "Hello?" and "Who is this?" went unheard (lab calls, 2026-12-11), though
+// a synthetic scripted caller was answered faster. The API key travels in the URL (the documented form): it must never reach a log or an error text.
 const SOCKET_URL = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 
 // The line's language as the BCP-47 code Gemini conditions its speech on; a US caller gets US speech.
@@ -41,7 +42,7 @@ export class GeminiAdapter {
 
   constructor(config) {
     this.config = config;
-    this.upsampler = new Upsampler(); this.framer = new Framer(); this.downsamplers = new Map(); this.carry = Buffer.alloc(0);
+    this.framer = new Framer(); this.downsamplers = new Map(); this.carry = Buffer.alloc(0);
   }
 
   connection() { return {url: `${SOCKET_URL}?key=${encodeURIComponent(this.config.apiKey)}`, headers: {}}; }
@@ -61,8 +62,8 @@ export class GeminiAdapter {
   // Told to answer when it stayed silent after the caller's voice (phone-audio.mjs, NUDGE_MS).
   nudge() { return [{clientContent: {turns: [{role: 'user', parts: [{text: '(The caller has spoken and is waiting for your answer.)'}]}], turnComplete: true}}]; }
   audioIn(payload) {
-    const samples = this.upsampler.push(ulawToPcm(Buffer.from(payload, 'base64')));
-    return [{realtimeInput: {audio: {data: pcmBytes(samples).toString('base64'), mimeType: 'audio/pcm;rate=16000'}}}];
+    const samples = ulawToPcm(Buffer.from(payload, 'base64'));
+    return [{realtimeInput: {audio: {data: pcmBytes(samples).toString('base64'), mimeType: 'audio/pcm;rate=8000'}}}];
   }
   // PCM from the model (the sample rate is in its MIME type) down to 8 kHz mu-law in whole 20 ms frames.
   audioOut(part) {

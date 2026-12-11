@@ -517,7 +517,7 @@ test('a refused client secret ends the call with a code, no socket and no key in
   assert.equal((await empty.audio.done).reason, 'provider_connection_failed');
 });
 
-test('gemini sets up native tools and converts caller audio to 16 kHz PCM', async () => {
+test('gemini sets up native tools and sends caller audio as 8 kHz PCM', async () => {
   const {audio, socket, ready} = await call('gemini', {voice: 'Puck', idleSeconds: 0});
   await wait(() => socket()?.events.length);
   const url = new URL(socket().url);
@@ -533,7 +533,7 @@ test('gemini sets up native tools and converts caller audio to 16 kHz PCM', asyn
   socket().receive({setupComplete: {}});
   await wait(() => ready() === 1);
   const sent = socket().events.at(-1).realtimeInput.audio;
-  assert.equal(sent.mimeType, 'audio/pcm;rate=16000'); assert.equal(Buffer.from(sent.data, 'base64').length, 640);
+  assert.equal(sent.mimeType, 'audio/pcm;rate=8000'); assert.equal(Buffer.from(sent.data, 'base64').length, 320);
   assert.equal(setup.generationConfig.speechConfig.languageCode, 'en-US');
   // a caller's voice the model leaves unanswered is nudged once, after NUDGE_MS with no model audio
   const voice = Buffer.alloc(160, 0x80).toString('base64'); // mu-law 0x80: a loud frame
