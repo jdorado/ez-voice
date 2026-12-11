@@ -534,6 +534,12 @@ test('gemini sets up native tools and converts caller audio to 16 kHz PCM', asyn
   await wait(() => ready() === 1);
   const sent = socket().events.at(-1).realtimeInput.audio;
   assert.equal(sent.mimeType, 'audio/pcm;rate=16000'); assert.equal(Buffer.from(sent.data, 'base64').length, 640);
+  assert.equal(setup.generationConfig.speechConfig.languageCode, 'en-US');
+  // a clear caller turn the model leaves unanswered is nudged once, after NUDGE_MS with no model audio
+  socket().receive({serverContent: {inputTranscription: {text: 'Hello?'}}});
+  const nudged = () => socket().events.some(e => e.clientContent?.turns?.[0]?.parts?.[0]?.text?.includes('waiting for your answer'));
+  await new Promise(r => setTimeout(r, 1500)); assert(!nudged());
+  await new Promise(r => setTimeout(r, 1300)); assert(nudged());
   await audio.close('test_done');
   // the thinking variant only supports asynchronous tools, so it declares no blocking behavior
   const thinking = await call('gemini', {model: 'gemini-3.8-live-extended-thinking'});
