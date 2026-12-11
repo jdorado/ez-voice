@@ -60,7 +60,7 @@ export class GeminiAdapter {
   // Gemini answers turns only: the greeting is a turn that says the call connected, so the model speaks first.
   greet() { return [{clientContent: {turns: [{role: 'user', parts: [{text: '(The call has connected: answer it.)'}]}], turnComplete: true}}]; }
   // Told to answer when it stayed silent after the caller's voice (phone-audio.mjs, NUDGE_MS).
-  nudge() { return [{clientContent: {turns: [{role: 'user', parts: [{text: '(The caller has spoken and is waiting for your answer.)'}]}], turnComplete: true}}]; }
+  nudge() { return [{clientContent: {turns: [{role: 'user', parts: [{text: '(Answer what the caller just said.)'}]}], turnComplete: true}}]; }
   audioIn(payload) {
     const samples = ulawToPcm(Buffer.from(payload, 'base64'));
     return [{realtimeInput: {audio: {data: pcmBytes(samples).toString('base64'), mimeType: 'audio/pcm;rate=8000'}}}];

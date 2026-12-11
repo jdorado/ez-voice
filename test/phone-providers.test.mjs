@@ -539,7 +539,7 @@ test('gemini sets up native tools and sends caller audio as 8 kHz PCM', async ()
   const voice = Buffer.alloc(160, 0x80).toString('base64'); // mu-law 0x80: a loud frame
   for (let i = 0; i < 10; i++) audio.input(voice);
   const tick = setInterval(() => audio.input(Buffer.alloc(160, 0xff).toString('base64')), 20);
-  const nudged = () => socket().events.some(e => e.clientContent?.turns?.[0]?.parts?.[0]?.text?.includes('waiting for your answer'));
+  const nudged = () => socket().events.some(e => e.clientContent?.turns?.[0]?.parts?.[0]?.text?.includes('Answer what the caller just said'));
   await new Promise(r => setTimeout(r, 1500)); assert(!nudged());
   await new Promise(r => setTimeout(r, 1300)); clearInterval(tick); assert(nudged());
   await audio.close('test_done');
