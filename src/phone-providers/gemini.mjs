@@ -35,6 +35,8 @@ export class GeminiAdapter {
   static keyPattern = /^(AIza[A-Za-z0-9_-]{30,60}|AQ\.[A-Za-z0-9_.-]{30,100})$/;
   static confirmsClose = false;
   static audioMeansSpeech = true;
+  // Its caller transcript arrives seconds after the words (5 s on a lab call): the bridge reads the caller's voice instead.
+  static lateTranscripts = true;
   static supportsTools() { return true; }
 
   constructor(config) {
@@ -56,7 +58,7 @@ export class GeminiAdapter {
   }
   // Gemini answers turns only: the greeting is a turn that says the call connected, so the model speaks first.
   greet() { return [{clientContent: {turns: [{role: 'user', parts: [{text: '(The call has connected: answer it.)'}]}], turnComplete: true}}]; }
-  // Told to answer when it stayed silent after the caller's turn (phone-audio.mjs, NUDGE_MS).
+  // Told to answer when it stayed silent after the caller's voice (phone-audio.mjs, NUDGE_MS).
   nudge() { return [{clientContent: {turns: [{role: 'user', parts: [{text: '(The caller has spoken and is waiting for your answer.)'}]}], turnComplete: true}}]; }
   audioIn(payload) {
     const samples = this.upsampler.push(ulawToPcm(Buffer.from(payload, 'base64')));
