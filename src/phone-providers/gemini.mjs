@@ -11,7 +11,7 @@ const SOCKET_URL = 'wss://generativelanguage.googleapis.com/ws/google.ai.generat
 const declaration = (tool, model) => {
   const {name, description, parameters} = tool;
   const schema = geminiParameters(parameters ?? {});
-  // gemini-3.8-live calls tools without waiting unless told to; the thinking variant only supports that mode.
+  // Gemini Live calls tools without waiting unless told to; the 3.8 thinking variant only supports that mode.
   return {name, description, ...(Object.keys(schema.properties ?? {}).length ? {parameters: schema} : {}),
     ...(model.endsWith('-extended-thinking') ? {} : {behavior: 'BLOCKING'})};
 };
@@ -23,7 +23,8 @@ export class GeminiAdapter {
   // No limit is documented for Gemini Live's system instruction here; 16,000 characters at session start was verified.
   static limits = {instructions: 13500, session: 16000};
   static label = 'Gemini';
-  static models = ['gemini-3.8-live', 'gemini-3.8-live-extended-thinking'];
+  // gemini-4-live (2026-12-02) runs at its default MINIMAL thinking, the only level that keeps BLOCKING tools and turnComplete.
+  static models = ['gemini-3.8-live', 'gemini-3.8-live-extended-thinking', 'gemini-4-live'];
   static defaultModel = 'gemini-3.8-live';
   static defaultVoice = 'Kore';
   // Google issues two key shapes: the classic AIza... and the newer AQ.... (the one Quarre's production key has).
