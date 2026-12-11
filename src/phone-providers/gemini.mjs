@@ -1,17 +1,22 @@
 import {toolDefinitions} from '../phone-tools.mjs';
 import {words} from './transcript.mjs';
 import {geminiParameters} from './gemini-schema.mjs';
-import {ulawToPcm, pcmToUlaw, pcmBytes, pcmFromBytes, Upsampler, Downsampler, Framer} from './g711.mjs';
+import {ulawToPcm, pcmToUlaw, pcmBytes, pcmFromBytes, Downsampler, Framer} from './g711.mjs';
 
-// Gemini Live (BidiGenerateContent). It takes 16-bit PCM at 16 kHz and answers with 16-bit PCM (24 kHz), never G.711, so the
-// adapter converts both ways. The API key travels in the URL (the documented form): it must never reach a log or an error text.
+// Gemini Live (BidiGenerateContent). It takes 16-bit PCM and answers with 16-bit PCM (24 kHz), never G.711, so the adapter converts
+// both ways. The caller goes in at the phone's own 8 kHz, as Google advises for Gemini 4 Live's phone-tuned activity detection (short
+// replies, barge-in): upsampled to 16 kHz, a real phone's short "Hello?" and "Who is this?" went unheard (lab calls, 2026-12-11), though
+// a synthetic scripted caller was answered faster. The API key travels in the URL (the documented form): it must never reach a log or an error text.
 const SOCKET_URL = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
+
+// The line's language as the BCP-47 code Gemini conditions its speech on; a US caller gets US speech.
+const LANGUAGE_CODES = {en: 'en-US', es: 'es-US'};
 
 // Gemini rejects JSON Schema keywords it does not know; a tool without parameters declares none.
 const declaration = (tool, model) => {
   const {name, description, parameters} = tool;
   const schema = geminiParameters(parameters ?? {});
-  // gemini-3.8-live calls tools without waiting unless told to; the thinking variant only supports that mode.
+  // Gemini Live calls tools without waiting unless told to; the 3.8 thinking variant only supports that mode.
   return {name, description, ...(Object.keys(schema.properties ?? {}).length ? {parameters: schema} : {}),
     ...(model.endsWith('-extended-thinking') ? {} : {behavior: 'BLOCKING'})};
 };
@@ -23,25 +28,28 @@ export class GeminiAdapter {
   // No limit is documented for Gemini Live's system instruction here; 16,000 characters at session start was verified.
   static limits = {instructions: 13500, session: 16000};
   static label = 'Gemini';
-  static models = ['gemini-3.8-live', 'gemini-3.8-live-extended-thinking'];
+  // gemini-4-live (2026-12-02) runs at its default MINIMAL thinking, the only level that keeps BLOCKING tools and turnComplete.
+  static models = ['gemini-3.8-live', 'gemini-3.8-live-extended-thinking', 'gemini-4-live'];
   static defaultModel = 'gemini-3.8-live';
   static defaultVoice = 'Kore';
   // Google issues two key shapes: the classic AIza... and the newer AQ.... (the one Quarre's production key has).
   static keyPattern = /^(AIza[A-Za-z0-9_-]{30,60}|AQ\.[A-Za-z0-9_.-]{30,100})$/;
   static confirmsClose = false;
   static audioMeansSpeech = true;
+  // Its caller transcript arrives seconds after the words (5 s on a lab call): the bridge reads the caller's voice instead.
+  static lateTranscripts = true;
   static supportsTools() { return true; }
 
   constructor(config) {
     this.config = config;
-    this.upsampler = new Upsampler(); this.framer = new Framer(); this.downsamplers = new Map(); this.carry = Buffer.alloc(0);
+    this.framer = new Framer(); this.downsamplers = new Map(); this.carry = Buffer.alloc(0);
   }
 
   connection() { return {url: `${SOCKET_URL}?key=${encodeURIComponent(this.config.apiKey)}`, headers: {}}; }
   start() {
     const c = this.config;
     return [{setup: {model: `models/${c.model}`,
-      generationConfig: {responseModalities: ['AUDIO'], speechConfig: {voiceConfig: {prebuiltVoiceConfig: {voiceName: c.voice}}},
+      generationConfig: {responseModalities: ['AUDIO'], speechConfig: {languageCode: LANGUAGE_CODES[c.language ?? 'en'] ?? c.language, voiceConfig: {prebuiltVoiceConfig: {voiceName: c.voice}}},
         // The thinking variant refuses a session without a level (close 1007); the plain model refuses one with it.
         ...(c.model.endsWith('-extended-thinking') ? {thinkingConfig: {thinkingLevel: c.thinking ?? 'low'}} : {})},
       systemInstruction: {parts: [{text: c.instructions}]},
@@ -51,9 +59,11 @@ export class GeminiAdapter {
   }
   // Gemini answers turns only: the greeting is a turn that says the call connected, so the model speaks first.
   greet() { return [{clientContent: {turns: [{role: 'user', parts: [{text: '(The call has connected: answer it.)'}]}], turnComplete: true}}]; }
+  // Told to answer when it stayed silent after the caller's voice (phone-audio.mjs, NUDGE_MS).
+  nudge() { return [{clientContent: {turns: [{role: 'user', parts: [{text: '(Answer what the caller just said.)'}]}], turnComplete: true}}]; }
   audioIn(payload) {
-    const samples = this.upsampler.push(ulawToPcm(Buffer.from(payload, 'base64')));
-    return [{realtimeInput: {audio: {data: pcmBytes(samples).toString('base64'), mimeType: 'audio/pcm;rate=16000'}}}];
+    const samples = ulawToPcm(Buffer.from(payload, 'base64'));
+    return [{realtimeInput: {audio: {data: pcmBytes(samples).toString('base64'), mimeType: 'audio/pcm;rate=8000'}}}];
   }
   // PCM from the model (the sample rate is in its MIME type) down to 8 kHz mu-law in whole 20 ms frames.
   audioOut(part) {

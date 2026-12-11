@@ -24,6 +24,11 @@ const GREETING_BOUND_MS = 5000;
 // A placed call waits for the callee's hello. One answered in silence (a screener, a cautious owner, a silent mailbox) would stay
 // silent on both ends until a hang-up: after this long with no caller speech the model speaks first.
 const SILENT_ANSWER_MS = 3000;
+// A model that answers turns on its own can stay silent after a clear caller turn (Gemini 4 Live: about 1 to 2 percent of turns; lab
+// calls to Juan's phone, 2026-12-11, sat 9 s after a "Hello?" and 6.8 s after a "Why?"). On an adapter with `lateTranscripts` (its caller
+// transcript arrives seconds after the words, so it cannot say the caller spoke) the caller's voice on the line decides instead: after
+// this long with no model audio since the caller's voice stopped, the model is nudged to answer, once per caller turn.
+const NUDGE_MS = 2500;
 // Turn-taking the bridge owns for a provider that leaves it to it (`bridgeTurns`). The model is cut off only by caller sound loud enough to
 // be a person talking (RMS about -33 dBFS) for BARGE_MS: a callee's handset echoed the model's own voice back at -39 to -45 dBFS, and a
 // click or a breath lasts a frame or two (live calls, 2026-11-16). ECHO_TAIL_MS after the model's last audio its echo can still arrive.
@@ -156,7 +161,7 @@ export class PhoneAudio {
     const quietMs = this.screenVoicemail ? this.voicemailQuietMs : 800;
     const maxWaitMs = this.screenVoicemail ? OPENER_MAX_WAIT_MS : 2 * this.silentAnswerMs;
     const check = () => {
-      if (this.stats.inputTranscriptEvents || this.conversationStarted) return; // the callee spoke: the provider answers them
+      if (this.stats.inputTranscriptEvents || this.conversationStarted || this.voiceAt !== undefined) return; // the callee spoke: the provider answers them
       // Sound on the line may be a callee mid-hello that the provider has not called speech yet (an owner's "This is Dave" met the
       // greeting at 3 s): wait for a quiet moment, at most another silentAnswerMs, so a noisy line is still greeted.
       if (Date.now() - (this.soundHeardAt ?? -Infinity) < quietMs && Date.now() - armedAt < maxWaitMs) return void (this.silentAnswer = setTimeout(check, 200));
@@ -164,8 +169,17 @@ export class PhoneAudio {
     };
     this.silentAnswer = setTimeout(check, this.outboundSilenceMs);
   }
+  // Called with each caller frame on a `lateTranscripts` line: a person's voice (not the model's echo) marks the caller's turn.
+  watchCaller(payload) {
+    const now = Date.now();
+    if (now >= (this.soundUntil ?? 0) + ECHO_TAIL_MS && level(payload) >= BARGE_RMS) { this.voiceAt = now; this.nudged = false; }
+    if (this.voiceAt === undefined || this.nudged || now - this.voiceAt < NUDGE_MS || (this.modelSoundAt ?? 0) > this.voiceAt) return;
+    if (now < (this.soundUntil ?? 0) || this.pendingTools.size || !this.usable) return;
+    this.nudged = true; this.stats.nudges = (this.stats.nudges ?? 0) + 1;
+    for (const message of this.adapter.nudge()) this.send(message);
+  }
   get usable() { return !this.closing && !this.completed; }
-  get outboundSilenceMs() { return this.screenVoicemail ? Math.max(this.silentAnswerMs, VOICEMAIL_SILENT_ANSWER_MS) : this.silentAnswerMs; }
+  get outboundSilenceMs() { return this.screenVoicemail || this.screenFirstTurn ? Math.max(this.silentAnswerMs, VOICEMAIL_SILENT_ANSWER_MS) : this.silentAnswerMs; }
   get voicemailQuietMs() { return (this.config.eotTimeoutMs ?? 1500) + 300; }
   send(message) {
     if (this.provider?.readyState !== WebSocket.OPEN) return false;
@@ -186,6 +200,7 @@ export class PhoneAudio {
     // Twilio has already answered. Ringback is output only: dropping input here clips an
     // early hello and can turn its remaining syllable into an unrelated caller utterance.
     if (this.ready && !this.flushingInput) {
+      if (this.adapter.constructor.lateTranscripts) this.watchCaller(payload);
       if (!this.adapter.constructor.bridgeTurns) this.forward(payload);
       // Echo suppression: while the model's audio plays at the phone and its echo can still come back, only caller sound loud enough
       // to be a person reaches the provider; quieter sound goes as silence. Fed the echo, the provider took the model's own words for the
@@ -340,6 +355,7 @@ export class PhoneAudio {
         if (sound) {this.conversationStarted = true; this.activeAt = now; this.stats.firstSpeechMs ??= now - this.startedAt;}
         // The provider's share of the reply gap: the caller's turn ending (as the provider says it) to the model's first sound.
         // The Twilio recording adds the network on both sides.
+        if (sound) this.modelSoundAt = now;
         if (sound && this.callerStoppedAt !== undefined) {
           const replies = this.stats.replyMs ??= [];
           if (replies.length < 64 && now - this.callerStoppedAt < 15000) replies.push(now - this.callerStoppedAt); // a later, unrelated sound is no reply
