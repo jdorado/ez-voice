@@ -810,8 +810,10 @@ test('a placed call whose far end still rings is neither opened nor answered, an
   const answered = await placed();
   at = 0; const ring = setInterval(() => answered.audio.input(ringFrames[at++]), 20);
   await sleep(2600); clearInterval(ring);
-  const before = answered.heard(); talk(answered.audio, 25, vowel);
-  await wait(() => answered.heard() >= before + 20);
+  // a rising "Hello?" whose pitch sits on a ring frequency for a frame or two (lab call, 2026-12-13): still a voice
+  const before = answered.heard(), tonal = ringFrames[50];
+  for (const frame of [...Array(9).fill(vowel), tonal, vowel, vowel, tonal, tonal, vowel, vowel]) answered.audio.input(frame);
+  await wait(() => answered.heard() >= before + 12);
   assert(answered.audio.stats.answeredAfterRingMs > 0); assert.equal(answered.audio.closing ?? false, false);
   await answered.audio.close('test_done');
 });

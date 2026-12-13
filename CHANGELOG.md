@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A person who picks up after the ring is heard at once. A rising "Hello?" put a frame or two on a ring frequency, which ended the
+  voice the ringing line was waiting for, so the hello was dropped and the model greeted 3.6 s later as if the line were silent (lab
+  call, 2026-12-13). Inside a voice a tone frame now counts as the voice unless it runs 400 ms; a voice needs 160 ms (was 200) with
+  quiet gaps up to 100 ms (was 60). Replayed, that call's hello now reaches the model 10.1 s in, when it was said.
+
 - A placed call whose far end still rings is no longer opened or answered. The tone test alone missed the edge of every ringback
   burst (a frame part tone, part silence), which still set off the silence nudge six times in 36 s when the 77 s call of
   2026-12-11 was replayed. Now 400 ms of tone marks the line as ringing for 6.5 s: the provider hears silence, the opening waits,
