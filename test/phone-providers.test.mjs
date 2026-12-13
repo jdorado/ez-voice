@@ -11,7 +11,7 @@ import {PROVIDERS, createAdapter} from '../src/phone-providers/index.mjs';
 import {ulawToPcm, pcmToUlaw, pcmFromBytes, pcmBytes, Upsampler, Downsampler, Framer, FRAME} from '../src/phone-providers/g711.mjs';
 
 const base = {accountSid: 'AC' + '1'.repeat(32), authToken: '2'.repeat(32), number: '+15551230001', origin: 'https://phone.example.com', instructions: 'Synthetic audio test'};
-const keys = {openai: 'sk-synthetic123456789', elevenlabs: 'sk_' + 'a'.repeat(24), gemini: 'AIza' + 'b'.repeat(35), deepgram: 'c'.repeat(40)};
+const keys = {openai: 'sk-synthetic123456789', elevenlabs: 'sk_' + 'a'.repeat(24), gemini: 'AIza' + 'b'.repeat(35), deepgram: 'c'.repeat(40), external: 'ext_' + 'e'.repeat(28)};
 const streamSid = 'MZ' + '4'.repeat(32);
 const wait = async fn => {for (let i = 0; i < 100; i++) {if (fn()) return; await new Promise(r => setTimeout(r, 10));} throw Error('Timed out');};
 
@@ -78,7 +78,7 @@ test('the framer emits whole 20 ms frames and pads the last one with silence', (
 
 test('provider, model, voice and key shape are validated per provider', () => {
   const ok = provider => validatePhoneConfig({...base, apiKey: keys[provider], provider});
-  assert.deepEqual(Object.keys(PROVIDERS), ['openai', 'elevenlabs', 'gemini', 'deepgram']);
+  assert.deepEqual(Object.keys(PROVIDERS), ['openai', 'elevenlabs', 'gemini', 'deepgram', 'external']);
   assert.equal(validatePhoneConfig({...base, apiKey: keys.openai}).provider, 'openai');
   assert.equal(ok('openai').model, 'gpt-live-1'); assert.equal(ok('openai').voice, 'marin');
   assert.equal(ok('elevenlabs').model, 'eleven_realtime_v1_mini'); assert.equal(ok('elevenlabs').voice, 'brian');
@@ -103,7 +103,7 @@ test('doctor reports the configured provider and model', async () => {
     await writeFile(join(state, 'phone', 'config.json'), JSON.stringify({...base, apiKey: keys.gemini, provider: 'gemini'}));
     const doctor = await phoneCommand(state, ['doctor']);
     assert.equal(doctor.provider, 'gemini'); assert.equal(doctor.model, 'gemini-3.8-live'); assert(!JSON.stringify(doctor).includes(keys.gemini));
-    assert.deepEqual((await phoneCommand(await mkdtemp(join(tmpdir(), 'ez-voice-empty-')), ['doctor'])).providers, ['openai', 'elevenlabs', 'gemini', 'deepgram']);
+    assert.deepEqual((await phoneCommand(await mkdtemp(join(tmpdir(), 'ez-voice-empty-')), ['doctor'])).providers, ['openai', 'elevenlabs', 'gemini', 'deepgram', 'external']);
   } finally {await rm(state, {recursive: true, force: true});}
 });
 
@@ -1475,4 +1475,41 @@ test('deepgram: a v4 line tells Deepgram Flash v2.5, needs the speech relay and 
   assert.equal(adapter.settings().agent.listen.provider.model, 'flux-general-en');
   const spanish = createAdapter({...line, language: 'es', speech: {url: 'wss://listener/speak/multi-stream-input', token: 't'}}).settings().agent.listen.provider;
   assert.deepEqual([spanish.model, spanish.language_hints], ['flux-general-multi', ['es', 'en']]);
+});
+
+test('external provider validates url and bridges start, mu-law audio, speech, tools and close', async () => {
+  assert.throws(() => validatePhoneConfig({...base, provider: 'external', apiKey: keys.external}), /url must be a ws/);
+  assert.throws(() => validatePhoneConfig({...base, provider: 'external', apiKey: keys.external, url: 'http://v26:18740/ez'}), /url must be a ws/);
+  assert.throws(() => validatePhoneConfig({...base, provider: 'external', apiKey: keys.external, url: 'ws://v26:18740/ez?token=x'}), /url must be a ws/);
+  assert.throws(() => validatePhoneConfig({...base, provider: 'openai', apiKey: keys.openai, url: 'ws://v26:18740/ez'}), /url applies to provider external only/);
+  const ok = validatePhoneConfig({...base, provider: 'external', apiKey: keys.external, url: 'ws://quarre-voice-v26:18740/ez', voice: 'vOZtmBu4RanHWgj2KUOY'});
+  assert.equal(ok.provider, 'external'); assert.equal(ok.model, 'external'); assert.equal(ok.url, 'ws://quarre-voice-v26:18740/ez');
+
+  const c = await call('external', {url: 'ws://quarre-voice-v26:18740/ez', voice: 'vOZtmBu4RanHWgj2KUOY', brief: 'Owner: Jane\nStreet: Oak Ave', call: {id: 'CAext1', direction: 'out', line: '+15551230001', remote: '+15550001111'}, idleSeconds: 0});
+  await wait(() => c.socket()?.events.length);
+  assert.equal(c.socket().url, 'ws://quarre-voice-v26:18740/ez');
+  assert.equal(c.socket().options.headers.Authorization, `Bearer ${keys.external}`);
+  const start = c.socket().events[0];
+  assert.equal(start.type, 'start'); assert.equal(start.voice, 'vOZtmBu4RanHWgj2KUOY'); assert.equal(start.brief, 'Owner: Jane\nStreet: Oak Ave');
+  assert.equal(start.call.direction, 'out'); assert(start.tools.some(t => t.name === 'end_call'));
+
+  const frame = Buffer.alloc(160, 0x55).toString('base64');
+  c.audio.input(frame);
+  c.socket().receive({type: 'ready', id: 'v26-1'});
+  await wait(() => c.ready() === 1);
+  assert.deepEqual(c.socket().events.find(e => e.type === 'audio'), {type: 'audio', audio: frame});
+
+  c.socket().receive({type: 'audio', audio: frame});
+  assert.deepEqual(c.twilio.sent.find(m => m.event === 'media')?.media, {payload: frame});
+  c.socket().receive({type: 'speech', who: 'caller', text: 'Yes, speaking', start: true, stop: true});
+  c.socket().receive({type: 'speech', who: 'model', text: 'Hi Jane, this is Sharon.'});
+  c.socket().receive({type: 'interrupted'});
+  assert.deepEqual(c.twilio.sent.at(-1), {event: 'clear', streamSid});
+
+  c.socket().receive({type: 'closed', reason: 'voicemail', usage: {turns: 1}});
+  const stats = await c.audio.done;
+  assert.equal(stats.finalized, true); assert.equal(stats.reason, 'voicemail'); assert.equal(stats.provider, 'external');
+  assert.deepEqual(stats.usage, {turns: 1});
+  assert.equal(stats.transcript.length, 2);
+  assert(!JSON.stringify(stats).includes(keys.external));
 });

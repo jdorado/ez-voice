@@ -49,7 +49,7 @@ async function save(path, value) {
 }
 // A line is one Twilio number with its own speech provider, voice, key and instructions. One install serves
 // several lines (`lines`); the old single-line form (the line's fields at the top level) is one line.
-const LINE_KEYS = ['provider','model','voice','language','thinking','apiKey','llmApiKey','ttsApiKey','ttsModel','ttsSpeed','pronunciations','eotThreshold','eotTimeoutMs','greetingFile','greeting','openerFile','opener','ambienceDb','number','instructions','tools','toolModel','toolEffort','answerTone','instructionsFiles','instructionsRoot','advice','skipVoicemail','keypad','cache'];
+const LINE_KEYS = ['provider','model','voice','language','thinking','apiKey','llmApiKey','ttsApiKey','ttsModel','ttsSpeed','pronunciations','eotThreshold','eotTimeoutMs','greetingFile','greeting','openerFile','opener','ambienceDb','number','instructions','tools','toolModel','toolEffort','answerTone','instructionsFiles','instructionsRoot','advice','skipVoicemail','keypad','cache','url'];
 const SHARED_KEYS = ['accountSid','authToken','origin','maxCallSeconds','idleSeconds','pathPrefix','maxCalls','lines','toolBinding','adviceBinding','contextBinding','transferBinding'];
 function validateLine(line) {
   if (!line || typeof line !== 'object' || Array.isArray(line) || Object.keys(line).some(k => !LINE_KEYS.includes(k))) throw Error('Invalid phone line fields');
@@ -70,6 +70,12 @@ function validateLine(line) {
       throw Error('pronunciations must map 1..64 words (letters, apostrophe, hyphen) to the text to speak instead (1..80 characters, no markup)');
     if (line.language !== undefined && !Adapter.languages.includes(line.language)) throw Error(`Deepgram Flux phone language must be one of ${Adapter.languages.join(', ')}`);
   } else if (line.llmApiKey !== undefined || line.ttsApiKey !== undefined || line.ttsModel !== undefined || line.ttsSpeed !== undefined || line.pronunciations !== undefined || line.eotThreshold !== undefined || line.eotTimeoutMs !== undefined || line.greeting !== undefined || line.greetingFile !== undefined) throw Error('llmApiKey, ttsApiKey, ttsModel, ttsSpeed, pronunciations, greetingFile, greeting, eotThreshold and eotTimeoutMs apply to provider deepgram only');
+  if (Adapter.id === 'external') {
+    let parsed;
+    try { parsed = new URL(line.url || ''); } catch { parsed = null; }
+    if (!parsed || !['ws:', 'wss:'].includes(parsed.protocol) || !parsed.hostname || parsed.username || parsed.password || parsed.search || parsed.hash || line.url.length > 256)
+      throw Error('url must be a ws:// or wss:// endpoint without query or credentials for provider external');
+  } else if (line.url !== undefined) throw Error('url applies to provider external only');
   if ((line.opener !== undefined || line.openerFile !== undefined) && !['deepgram', 'elevenlabs'].includes(Adapter.id)) throw Error('opener and openerFile apply to providers deepgram and elevenlabs only');
   if (line.greeting !== undefined && (typeof line.greeting !== 'string' || !line.greeting.trim() || line.greeting.length > MAX_GREETING || line.greetingFile !== undefined)) throw Error(`greeting must be 1..${MAX_GREETING} characters, and not with greetingFile`);
   if (line.greetingFile !== undefined && (line.instructionsFiles === undefined || typeof line.greetingFile !== 'string' || !relativePath(line.greetingFile)))
@@ -385,7 +391,7 @@ export async function servePhone(config, {port = 8080, host = '0.0.0.0', startDr
           if (preopened?.bridge.usable && preopened.bridge.config.instructions === instructions) { bridge = preopened.bridge; bridge.adopt(ws, {streamSid: start.streamSid, call: ticket.call, finish}); }
           else {
             preopened?.bridge.close('unused');
-            bridge = new PhoneAudio(ws, {...line, ...(speechToken && {speech: {token: speechToken, url: `${config.origin.replace('https:', 'wss:')}${prefix}/speak/multi-stream-input`}}), ...(thinkToken && {think: {token: thinkToken, url: `${config.origin}${prefix}/think/v1beta/models/${line.model}:streamGenerateContent?alt=sse`}}), instructions, streamSid: start.streamSid,
+            bridge = new PhoneAudio(ws, {...line, ...(speechToken && {speech: {token: speechToken, url: `${config.origin.replace('https:', 'wss:')}${prefix}/speak/multi-stream-input`}}), ...(thinkToken && {think: {token: thinkToken, url: `${config.origin}${prefix}/think/v1beta/models/${line.model}:streamGenerateContent?alt=sse`}}), instructions, ...(ticket.outbound && ticket.instructions ? {brief: ticket.instructions} : {}), ...(ticket.context ? {callerContext: ticket.context} : {}), streamSid: start.streamSid,
               greet: !ticket.outbound, ...(ticket.requestId && {requestId: ticket.requestId}), ...transferOf(line), ...(ticket.greeting && (ticket.outbound ? {opener: ticket.greeting} : {greeting: ticket.greeting})), call: ticket.call, information: config.information, advisor: line.advice ? config.advisor : undefined}, finish, {socketFactory, fetch: fetchImpl});
           }
           actives.set(start.callSid, {bridge, outbound: ticket.outbound});

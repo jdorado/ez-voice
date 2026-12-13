@@ -2,6 +2,7 @@ import {OpenAIAdapter} from './openai.mjs';
 import {ElevenLabsAdapter} from './elevenlabs.mjs';
 import {GeminiAdapter} from './gemini.mjs';
 import {DeepgramAdapter} from './deepgram.mjs';
+import {ExternalAdapter} from './external.mjs';
 
 // A phone provider is one speech-to-speech (or cascaded speech) service behind a WebSocket. PhoneAudio owns the Twilio bridge,
 // the timers, the tool registry and the receipt; an adapter owns one provider's wire protocol and nothing else. Each call gets a
@@ -38,6 +39,7 @@ export const PROVIDERS = {
   [ElevenLabsAdapter.id]: ElevenLabsAdapter,
   [GeminiAdapter.id]: GeminiAdapter,
   [DeepgramAdapter.id]: DeepgramAdapter,
+  [ExternalAdapter.id]: ExternalAdapter,
 };
 export const DEFAULT_PROVIDER = OpenAIAdapter.id;
 
