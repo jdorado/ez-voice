@@ -53,10 +53,11 @@ const OPENER_MAX_WAIT_MS = 12000;
 // nothing but tones and silence for RINGBACK_LIMIT_MS ends unanswered (reason `ringback`); a person or a mailbox that answers first is
 // heard as usual. A tone is TONE_FRAMES frames in a row (400 ms): a voice's harmonics make a single frame look like one, but never for
 // more than 15 frames running in 18 recorded conversations, while a ringback burst runs 100 and a busy tone 25. While the line rings,
-// the caller's audio reaches the provider only as a voice of ANSWER_FRAMES frames (200 ms, gaps up to VOICE_GAP_FRAMES): each burst of
-// that call ended on a frame half tone, half silence that no tone test recognizes and that, taken for a voice, the model was told to
-// answer.
-const TONE_HOLD_MS = 6500, RINGBACK_LIMIT_MS = 30000, TONE_FRAMES = 20, ANSWER_FRAMES = 10, VOICE_GAP_FRAMES = 3;
+// the caller's audio reaches the provider only as a voice of ANSWER_FRAMES frames (160 ms, quiet gaps up to VOICE_GAP_FRAMES): each burst
+// of that call ended on a frame half tone, half silence that no tone test recognizes and that, taken for a voice, the model was told to
+// answer. A tone frame never starts a voice, but inside one it is the voice's pitch on a ring frequency (a rising "Hello?" in the lab,
+// 2026-12-13, read voice, tone, voice, tone, tone, voice) unless it runs TONE_FRAMES, the ring again.
+const TONE_HOLD_MS = 6500, RINGBACK_LIMIT_MS = 30000, TONE_FRAMES = 20, ANSWER_FRAMES = 8, VOICE_GAP_FRAMES = 5;
 // A live transfer (src/phone-transfer.mjs): the immediate answer to transfer_call, and the longest the model's handover sentence may
 // take, from the colleague confirming, before the caller is moved to the conference anyway. A note the provider refuses because
 // somebody is speaking is sent again every NOTE_RETRY_MS, at most NOTE_TRIES times.
@@ -223,6 +224,7 @@ export class PhoneAudio {
     if (now - (this.toneAt ?? -Infinity) >= TONE_HOLD_MS) return [...held.splice(0), payload];
     this.stats.ringingMs = (this.stats.ringingMs ?? 0) + 20 * frames;
     if (!tone && audible(payload)) { held.push(payload); this.heldVoice = (this.heldVoice ?? 0) + frames; this.heldGap = 0; }
+    else if (held.length && tone && this.toneRun < TONE_FRAMES) held.push(payload);
     else if (held.length && !tone && (this.heldGap += frames) <= VOICE_GAP_FRAMES) held.push(payload);
     else { this.heldVoice = 0; return [...held.splice(0), payload].map(silenceLike); }
     if (this.heldVoice < ANSWER_FRAMES) return [];
