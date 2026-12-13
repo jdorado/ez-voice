@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A placed call whose far end still rings is no longer opened or answered. The tone test alone missed the edge of every ringback
+  burst (a frame part tone, part silence), which still set off the silence nudge six times in 36 s when the 77 s call of
+  2026-12-11 was replayed. Now 400 ms of tone marks the line as ringing for 6.5 s: the provider hears silence, the opening waits,
+  only 200 ms of voice ends it (held back, then sent as it was), and a call still ringing 30 s after its stream began closes with
+  reason `ringback`. Replayed, that call sent the model no turn and closed at 30 s; seven real conversations replayed through the
+  same line reached the model as before.
+
 - A call-progress tone is no longer taken for the caller's voice. On Gemini lines a far end that played ringback for 77 s had
   every burst nudged as caller speech, and the model invented a conversation, once with an opt-out (live calls, 2026-12-11). A
   frame that puts 0.7 or more of its energy on a tone pair (ringback, busy, dial, 400 + 450, 425 Hz) now counts as silence for the

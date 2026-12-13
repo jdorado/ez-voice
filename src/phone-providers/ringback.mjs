@@ -55,6 +55,22 @@ export function voiceLevel(base64) {
   return loudest;
 }
 
+// Whether a chunk of mu-law audio (base64) is a call-progress tone: some frame of it is audible, and every audible frame is a tone. The
+// line is then still ringing (or busy), whatever Twilio said about the call: nobody is there yet.
+export function progressTone(base64) {
+  const samples = ulawToPcm(Buffer.from(base64, 'base64'));
+  let heard = false;
+  for (let start = 0; start < samples.length; start += FRAME) {
+    const frame = samples.subarray(start, start + FRAME);
+    let energy = 0;
+    for (const s of frame) energy += s * s;
+    if (!frame.length || Math.sqrt(energy / frame.length) <= AUDIBLE) continue;
+    if (!tonal(frame, energy)) return false;
+    heard = true;
+  }
+  return heard;
+}
+
 // Whether a chunk of mu-law audio (base64) carries speech: any 20 ms frame of it above the silence level.
 export function audible(base64) {
   const samples = ulawToPcm(Buffer.from(base64, 'base64'));
