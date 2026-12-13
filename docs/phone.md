@@ -323,7 +323,7 @@ past that is refused before dialing.
 
 `transferBinding: {url, token, deadlineMs}` (shared, `deadlineMs` 500..5000; the URL and token rules of `contextBinding`) names
 the operator's backend that decides who a caller is handed to. Voice knows only that URL, the numbers the backend returns and
-the whisper; it holds no roster. With it, a `deepgram` or `elevenlabs` line's model (Max, the one that calls tools) gets one more tool (other providers do not declare it; they take no note from the call):
+the whisper; it holds no roster. With it, a `deepgram`, `elevenlabs` (Max, the one that calls tools) or `gemini` line's model gets one more tool (openai does not declare it; it takes no note from the call). On gemini a note is a user turn sent only between replies (one sent while the model speaks would interrupt it), and the reply that follows is the model taking it:
 
 `transfer_call({whisper})`: `whisper` is 1..300 characters, the brief the colleague reads on their screen before joining (the address, what the owner wants and the gist); the person's phone does not read it.
 The model should call it only once the caller agreed to be connected. It returns at once with
@@ -448,7 +448,7 @@ that apply to recording; the phone `instructions` can state the notice.
 
 Phone callers are external callers, not authenticated Ez owners. This channel has
 no native-agent delegation, owner history, workspace access or external-action
-tools. Its tools are `end_call` and, on a deepgram or elevenlabs line with a `transferBinding`, `transfer_call` (see Tools, Live transfer); a legacy
+tools. Its tools are `end_call` and, on a deepgram, elevenlabs or gemini line with a `transferBinding`, `transfer_call` (see Tools, Live transfer); a legacy
 client delegation (`tools: false`) receives a fixed capability-unavailable result. This plugin stores no audio; Twilio
 holds the call recording. What it keeps, all in its private volume (mode 0600, readable by the operator only): each call's
 receipt (call and provider IDs, the digest of the line instructions, input/output byte counts, provider error code, final usage, the recording outcome, the
