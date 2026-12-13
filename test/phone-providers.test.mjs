@@ -788,6 +788,34 @@ test('a caller whose words arrive after the model began to answer is placed wher
     ['model', 'Hi, this is Sharon.'], ['caller', 'Do you remember me?'], ['model', 'How can I help? Yes. We texted on the 28th.']]);
 });
 
+test('a placed call whose far end still rings is neither opened nor answered, and ends as ringback; a person who picks up is heard', async () => {
+  // US ringback as a carrier sends it: 2 s on, 4 off, its bursts ending mid-frame (50 samples in), so each burst's last frame is part tone,
+  // part silence and no tone test recognizes it (live call, 2026-12-11: every such frame was taken for the caller's voice and nudged)
+  const ringPcm = Int16Array.from({length: 48000}, (_, i) => i < 16050 ? Math.round(8000 * (Math.sin(2 * Math.PI * 440 * i / 8000) + Math.sin(2 * Math.PI * 480 * i / 8000))) : 0);
+  const ringFrames = Array.from({length: 300}, (_, f) => pcmToUlaw(ringPcm.subarray(f * FRAME, (f + 1) * FRAME)).toString('base64'));
+  const vowel = pcmToUlaw(Int16Array.from({length: FRAME}, (_, i) => Math.round(Array.from({length: 20}, (_, h) => 3000 / (h + 1) * Math.sin(2 * Math.PI * 130 * (h + 1) * i / 8000)).reduce((x, y) => x + y)))).toString('base64');
+  const placed = async () => {
+    const c = await call('gemini', {idleSeconds: 0, call: {id: 'CA1', direction: 'out'}}, {ringbackLimitMs: 5000});
+    await wait(() => c.socket()?.events.length); c.socket().receive({setupComplete: {}}); await wait(() => c.ready() === 1);
+    return {...c, turns: () => c.socket().events.map(e => e.clientContent?.turns?.[0]?.parts?.[0]?.text).filter(Boolean),
+      heard: () => c.socket().events.filter(e => e.realtimeInput?.audio && Buffer.from(e.realtimeInput.audio.data, 'base64').some(b => b)).length};
+  };
+  const ringing = await placed();
+  let at = 0; const tick = setInterval(() => ringing.audio.input(ringFrames[at++ % ringFrames.length]), 20);
+  await sleep(5600); clearInterval(tick);
+  assert.deepEqual(ringing.turns(), [], 'no opening and no nudge to a ringing line');
+  assert.equal(ringing.audio.stats.reason, 'ringback');
+  assert(ringing.heard() <= 20, `the ring reached the model as silence (${ringing.heard()} audible chunks)`);
+  // the same ring, then a person's voice: it reaches the model as it was, and the call goes on
+  const answered = await placed();
+  at = 0; const ring = setInterval(() => answered.audio.input(ringFrames[at++]), 20);
+  await sleep(2600); clearInterval(ring);
+  const before = answered.heard(); talk(answered.audio, 25, vowel);
+  await wait(() => answered.heard() >= before + 20);
+  assert(answered.audio.stats.answeredAfterRingMs > 0); assert.equal(answered.audio.closing ?? false, false);
+  await answered.audio.close('test_done');
+});
+
 test('an answered call rings on while the session starts, through streamed silence, and stops at the first words', async () => {
   const {RING_CYCLE, audible, voiceLevel, level} = await import('../src/phone-providers/ringback.mjs');
   const words = RING_CYCLE[0]; // a frame of tone: audible, as speech is

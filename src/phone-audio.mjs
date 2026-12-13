@@ -6,7 +6,8 @@ import {touchTones, KEYPAD} from './phone-keypad.mjs';
 const parseArgs = value => { try { const args = typeof value === 'string' ? JSON.parse(value) : value; return args && typeof args === 'object' && !Array.isArray(args) ? args : {}; } catch { return {}; } };
 import {createAdapter} from './phone-providers/index.mjs';
 import {Transcript} from './phone-providers/transcript.mjs';
-import {RING_CYCLE, audible, level, voiceLevel} from './phone-providers/ringback.mjs';
+import {RING_CYCLE, audible, level, voiceLevel, progressTone} from './phone-providers/ringback.mjs';
+import {FRAME as FRAME_BYTES} from './phone-providers/g711.mjs'; // mu-law: a byte a sample
 import {PhoneAdvice} from './phone-advice.mjs';
 import {renderOpener} from './phone-opener.mjs';
 import {Ambience} from './phone-ambience.mjs';
@@ -46,6 +47,16 @@ const TRACED = new Set(['input_audio_buffer.speech_started', 'input_audio_buffer
 const OPENER_HELLO_MS = 250, OPENER_QUIET_MS = 400, OPENER_ECHO_MS = 300;
 const VOICEMAIL_SILENT_ANSWER_MS = 5000; // the lab's carrier mailbox began its greeting 3.4 s after connecting
 const OPENER_MAX_WAIT_MS = 12000;
+// A placed call can be answered by the network while the far end still rings: a VoIP number forwarding the call played ringback for
+// 77 s after Twilio said it was answered, and the model, greeting into it, talked to nobody (live calls, 2026-12-11). A call-progress
+// tone heard in the last TONE_HOLD_MS (a ring cycle is 6 s) means nobody is there yet: the opening waits. A placed call that has heard
+// nothing but tones and silence for RINGBACK_LIMIT_MS ends unanswered (reason `ringback`); a person or a mailbox that answers first is
+// heard as usual. A tone is TONE_FRAMES frames in a row (400 ms): a voice's harmonics make a single frame look like one, but never for
+// more than 15 frames running in 18 recorded conversations, while a ringback burst runs 100 and a busy tone 25. While the line rings,
+// the caller's audio reaches the provider only as a voice of ANSWER_FRAMES frames (200 ms, gaps up to VOICE_GAP_FRAMES): each burst of
+// that call ended on a frame half tone, half silence that no tone test recognizes and that, taken for a voice, the model was told to
+// answer.
+const TONE_HOLD_MS = 6500, RINGBACK_LIMIT_MS = 30000, TONE_FRAMES = 20, ANSWER_FRAMES = 10, VOICE_GAP_FRAMES = 3;
 // A live transfer (src/phone-transfer.mjs): the immediate answer to transfer_call, and the longest the model's handover sentence may
 // take, from the colleague confirming, before the caller is moved to the conference anyway. A note the provider refuses because
 // somebody is speaking is sent again every NOTE_RETRY_MS, at most NOTE_TRIES times.
@@ -61,9 +72,9 @@ const DETACHED = {readyState: WebSocket.CONNECTING, bufferedAmount: 0, send() {}
 // timers, the tool registry, the receipt and the hang-up rules are here, and each provider's wire protocol lives in an
 // adapter (src/phone-providers). The model owns the spoken conversation.
 export class PhoneAudio {
-  constructor(twilio, config, finish, {socketFactory = (url, options) => new WebSocket(url, options), onReady = () => {}, adapter, fetch: fetchImpl, ringAfterReadyMs = RING_AFTER_READY_MS, silentAnswerMs = SILENT_ANSWER_MS} = {}) {
+  constructor(twilio, config, finish, {socketFactory = (url, options) => new WebSocket(url, options), onReady = () => {}, adapter, fetch: fetchImpl, ringAfterReadyMs = RING_AFTER_READY_MS, silentAnswerMs = SILENT_ANSWER_MS, ringbackLimitMs = RINGBACK_LIMIT_MS} = {}) {
     this.listenTap = new ListenTap(); this.twilio = twilio ? tapped(twilio, this.listenTap) : DETACHED; this.finish = finish; this.config = config; this.onReady = onReady; this.socketFactory = socketFactory;
-    this.ringAfterReadyMs = ringAfterReadyMs; this.silentAnswerMs = silentAnswerMs;
+    this.ringAfterReadyMs = ringAfterReadyMs; this.silentAnswerMs = silentAnswerMs; this.ringbackLimitMs = ringbackLimitMs;
     this.adapter = adapter ?? createAdapter(config, fetchImpl && {fetch: fetchImpl});
     this.turn = 0; this.pendingTools = new Map(); this.seenTools = new Set();
     this.createdAt = this.startedAt = Date.now(); this.transcript = new Transcript(this.startedAt);
@@ -162,6 +173,7 @@ export class PhoneAudio {
     const maxWaitMs = this.screenVoicemail ? OPENER_MAX_WAIT_MS : 2 * this.silentAnswerMs;
     const check = () => {
       if (this.stats.inputTranscriptEvents || this.conversationStarted || this.voiceAt !== undefined) return; // the callee spoke: the provider answers them
+      if (this.stillRinging()) return void (this.silentAnswer = setTimeout(check, 200));
       // Sound on the line may be a callee mid-hello that the provider has not called speech yet (an owner's "This is Dave" met the
       // greeting at 3 s): wait for a quiet moment, at most another silentAnswerMs, so a noisy line is still greeted.
       if (Date.now() - (this.soundHeardAt ?? -Infinity) < quietMs && Date.now() - armedAt < maxWaitMs) return void (this.silentAnswer = setTimeout(check, 200));
@@ -179,6 +191,13 @@ export class PhoneAudio {
     this.nudged = true; this.stats.nudges = (this.stats.nudges ?? 0) + 1;
     for (const message of this.adapter.nudge()) this.send(message);
   }
+  // Whether a placed call's far end is still ringing: a call-progress tone in the last ring cycle. One that rang past RINGBACK_LIMIT_MS
+  // with nobody answering is closed here.
+  stillRinging() {
+    if (Date.now() - (this.toneAt ?? -Infinity) >= TONE_HOLD_MS) return false;
+    if (Date.now() - this.startedAt >= this.ringbackLimitMs) this.close('ringback');
+    return true;
+  }
   get usable() { return !this.closing && !this.completed; }
   get outboundSilenceMs() { return this.screenVoicemail || this.screenFirstTurn ? Math.max(this.silentAnswerMs, VOICEMAIL_SILENT_ANSWER_MS) : this.silentAnswerMs; }
   get voicemailQuietMs() { return (this.config.eotTimeoutMs ?? 1500) + 300; }
@@ -193,6 +212,25 @@ export class PhoneAudio {
     if (typeof payload !== 'string' || !/^[A-Za-z0-9+/]+={0,2}$/.test(payload) || payload.length > 16000) return this.close('invalid_audio');
     this.stats.inputBytes += Buffer.from(payload, 'base64').length;
     this.listenTap.caller(payload); // the caller as heard, before any silencing for the provider
+    for (const part of this.ringGate(payload)) this.take(part);
+  }
+  // A call-progress tone is the network, not the caller (see TONE_HOLD_MS): while the far end rings, what the line carries goes on as
+  // silence, so no turn is taken for it, until a voice holds ANSWER_FRAMES; that voice, held back meanwhile, then goes on as it was.
+  ringGate(payload) {
+    const now = Date.now(), frames = Math.ceil(Buffer.from(payload, 'base64').length / FRAME_BYTES), tone = progressTone(payload);
+    if ((this.toneRun = tone ? (this.toneRun ?? 0) + frames : 0) >= TONE_FRAMES) this.toneAt = now;
+    const held = this.held ??= [];
+    if (now - (this.toneAt ?? -Infinity) >= TONE_HOLD_MS) return [...held.splice(0), payload];
+    this.stats.ringingMs = (this.stats.ringingMs ?? 0) + 20 * frames;
+    if (!tone && audible(payload)) { held.push(payload); this.heldVoice = (this.heldVoice ?? 0) + frames; this.heldGap = 0; }
+    else if (held.length && !tone && (this.heldGap += frames) <= VOICE_GAP_FRAMES) held.push(payload);
+    else { this.heldVoice = 0; return [...held.splice(0), payload].map(silenceLike); }
+    if (this.heldVoice < ANSWER_FRAMES) return [];
+    this.toneAt = undefined; this.heldVoice = 0; this.stats.answeredAfterRingMs = now - this.startedAt;
+    return held.splice(0);
+  }
+  take(payload) {
+    if (this.closing) return;
     const sound = audible(payload);
     if (sound) this.soundHeardAt = Date.now();
     if (this.opener && this.opener.state !== 'done' && !(this.screenVoicemail && this.opener.state === 'waiting')) {
@@ -240,6 +278,7 @@ export class PhoneAudio {
     const check = () => {
       // When screening a greeting, give the speech provider time to finish a turn already in progress.
       const now = Date.now();
+      if (this.opener.state === 'waiting' && this.stillRinging()) return void (this.openerTimer = setTimeout(check, 200));
       if (this.screenVoicemail && now - this.startedAt < OPENER_MAX_WAIT_MS && now - (this.soundHeardAt ?? -Infinity) < this.voicemailQuietMs) {
         this.openerTimer = setTimeout(check, 200);
       } else this.playOpener('silence');

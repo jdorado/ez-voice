@@ -273,6 +273,13 @@ closes with `reason: "voicemail"` and `voicemailMs`; a reply already begun is
 dropped with the stream, and later turns are never screened. Ambiguous greetings are
 handled by the call instructions.
 
+A placed call can be answered by the network while the far end still rings (a VoIP number that forwards the call). A
+call-progress tone (ringback, busy, dial, 400 + 450 or 425 Hz) heard for 400 ms in a row marks the line as ringing for the
+next 6.5 s: the caller's audio then reaches the provider as silence, the silent-answer greeting and a fixed opener wait, and
+only a voice of 200 ms ends the ringing (held back meanwhile and then sent as it was; the receipt keeps `answeredAfterRingMs`).
+A placed call that still rings 30 s after its stream began is closed with `reason: "ringback"`; `ringingMs` is how long the
+line rang in the call.
+
 Use one stable request ID per intended call. Repeating it returns the original
 attempt and never dials again, including after a service restart. Reusing it with
 a different destination fails. Creation is durably recorded before the provider
