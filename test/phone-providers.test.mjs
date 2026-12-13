@@ -143,6 +143,8 @@ test('a placed call answered in silence is greeted after the silent-answer wait;
     assert.equal(silent.greetings(), 0, 'a placed call waits for the hello first');
     await wait(() => silent.greetings() === 1);
     assert.equal(silent.audio.stats.silentAnswer, true); assert(silent.audio.stats.greetingMs >= 90, `greeted at ${silent.audio.stats.greetingMs} ms`);
+    const opened = silent.socket().events.find(e => e.type === 'conversation.item.create')?.item.content[0].text;
+    assert.match(opened, /You placed this call/, 'a placed call is opened, not answered with "How can I help?"');
   } finally { silent.audio.close('test'); silent.socket().close(); await silent.audio.done; }
   const hello = await placed();
   try {
@@ -543,6 +545,15 @@ test('gemini sets up native tools and sends caller audio as 8 kHz PCM', async ()
   await new Promise(r => setTimeout(r, 1500)); assert(!nudged());
   await new Promise(r => setTimeout(r, 1300)); clearInterval(tick); assert(nudged());
   await audio.close('test_done');
+  // a call-progress tone is not the caller: a far end that plays ringback (2 s on, 4 off) is never nudged as if someone spoke
+  const {RING_CYCLE} = await import('../src/phone-providers/ringback.mjs');
+  const ring = await call('gemini', {idleSeconds: 0});
+  await wait(() => ring.socket()?.events.length); ring.socket().receive({setupComplete: {}}); await wait(() => ring.ready() === 1);
+  let at = 0; const ringing = setInterval(() => ring.audio.input(RING_CYCLE[at++ % RING_CYCLE.length]), 20);
+  await new Promise(r => setTimeout(r, 5200)); clearInterval(ringing);
+  assert(!ring.socket().events.some(e => e.clientContent?.turns?.[0]?.parts?.[0]?.text?.includes('Answer what the caller just said')));
+  assert.equal(ring.audio.stats.nudges, undefined);
+  await ring.audio.close('test_done');
   // the thinking variant only supports asynchronous tools, so it declares no blocking behavior
   const thinking = await call('gemini', {model: 'gemini-3.8-live-extended-thinking'});
   await wait(() => thinking.socket()?.events.length);
@@ -778,9 +789,15 @@ test('a caller whose words arrive after the model began to answer is placed wher
 });
 
 test('an answered call rings on while the session starts, through streamed silence, and stops at the first words', async () => {
-  const {RING_CYCLE, audible} = await import('../src/phone-providers/ringback.mjs');
+  const {RING_CYCLE, audible, voiceLevel, level} = await import('../src/phone-providers/ringback.mjs');
   const words = RING_CYCLE[0]; // a frame of tone: audible, as speech is
   assert.equal(audible(words), true); assert.equal(audible(RING_CYCLE.at(-1)), false); assert.equal(audible('//8='), false);
+  // a tone is loud but no voice; a voiced sound (130 Hz and its harmonics, falling off) of the same loudness is
+  assert(level(words) > 2000); assert.equal(voiceLevel(words), 0);
+  const tone = (pairs) => pcmToUlaw(Int16Array.from({length: FRAME}, (_, i) => Math.round(pairs.reduce((sum, hz) => sum + 4000 * Math.sin(2 * Math.PI * hz * i / 8000), 0)))).toString('base64');
+  for (const pair of [[480, 620], [350, 440], [425]]) assert.equal(voiceLevel(tone(pair)), 0, `${pair} Hz is a tone`);
+  const vowel = pcmToUlaw(Int16Array.from({length: FRAME}, (_, i) => Math.round(Array.from({length: 20}, (_, h) => 3000 / (h + 1) * Math.sin(2 * Math.PI * 130 * (h + 1) * i / 8000)).reduce((x, y) => x + y)))).toString('base64');
+  assert(voiceLevel(vowel) > 2000, 'a voice is a voice');
   const {audio, twilio, socket} = await call('openai', {greet: true, idleSeconds: 0});
   await wait(() => twilio.sent.length >= 5); // the ring, before the provider is even ready
   assert(twilio.sent.every(m => m.event === 'media' && RING_CYCLE.includes(m.media.payload)));

@@ -26,6 +26,35 @@ export function level(base64) {
   return loudest;
 }
 
+// A call-progress tone is not a person: an outbound call whose far end played ringback for 77 s had every 2 s burst taken for the
+// caller's voice, and the model, nudged to answer each one, invented a conversation and an opt-out (live calls, 2026-12-11). Such a
+// tone puts nearly all of a frame's energy on its two frequencies (ringback 440 + 480 Hz, busy and reorder 480 + 620, dial 350 + 440,
+// and the 400 + 450 and 425 Hz tones abroad): on those calls every tone frame had a share of 1.0 or more (Goertzel power of the pair
+// against the frame's energy), while real callers' speech had a median of 0.13 to 0.25. A frame at TONE_SHARE or above is a tone.
+const TONE_PAIRS = [[350, 440], [440, 480], [480, 620], [400, 450], [425, 425]];
+const TONE_SHARE = 0.7;
+const goertzel = (frame, hz) => {
+  const k = 2 * Math.cos(2 * Math.PI * hz / RATE); let s1 = 0, s2 = 0;
+  for (const x of frame) { const s = x + k * s1 - s2; s2 = s1; s1 = s; }
+  return s1 * s1 + s2 * s2 - k * s1 * s2;
+};
+const tonal = (frame, energy) =>
+  TONE_PAIRS.some(([a, b]) => 2 * (goertzel(frame, a) + (a === b ? 0 : goertzel(frame, b))) / (frame.length * energy) >= TONE_SHARE);
+
+// The loudest 20 ms frame of a chunk of mu-law audio (base64) that could be a person, as RMS: call-progress tones count as silence.
+export function voiceLevel(base64) {
+  const samples = ulawToPcm(Buffer.from(base64, 'base64'));
+  let loudest = 0;
+  for (let start = 0; start < samples.length; start += FRAME) {
+    const frame = samples.subarray(start, start + FRAME);
+    let energy = 0;
+    for (const s of frame) energy += s * s;
+    const rms = frame.length ? Math.sqrt(energy / frame.length) : 0;
+    if (rms > loudest && !tonal(frame, energy)) loudest = rms;
+  }
+  return loudest;
+}
+
 // Whether a chunk of mu-law audio (base64) carries speech: any 20 ms frame of it above the silence level.
 export function audible(base64) {
   const samples = ulawToPcm(Buffer.from(base64, 'base64'));
