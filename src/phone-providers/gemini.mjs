@@ -61,6 +61,14 @@ export class GeminiAdapter {
   greet() { return [{clientContent: {turns: [{role: 'user', parts: [{text: '(The call has connected: answer it.)'}]}], turnComplete: true}}]; }
   // Told to answer when it stayed silent after the caller's voice (phone-audio.mjs, NUDGE_MS).
   nudge() { return [{clientContent: {turns: [{role: 'user', parts: [{text: '(Answer what the caller just said.)'}]}], turnComplete: true}}]; }
+  // A note to the model from the call itself (a transfer's outcome, the handover sentence): a user turn it answers, kept out of the
+  // transcript. Gemini takes a turn sent while it speaks as an interruption, so nothing is sent while a reply is in flight (an empty
+  // answer: the bridge asks again shortly). The next reply to begin is the model taking it.
+  injectNote(text) {
+    if (this.responding) return [];
+    this.noteText = text; this.noteSent = true;
+    return [{clientContent: {turns: [{role: 'user', parts: [{text: `(${text})`}]}], turnComplete: true}}];
+  }
   audioIn(payload) {
     const samples = ulawToPcm(Buffer.from(payload, 'base64'));
     return [{realtimeInput: {audio: {data: pcmBytes(samples).toString('base64'), mimeType: 'audio/pcm;rate=8000'}}}];
@@ -80,7 +88,12 @@ export class GeminiAdapter {
     if (message.usageMetadata) this.usage = message.usageMetadata;
     const content = message.serverContent;
     if (content) {
-      if (content.interrupted) { this.interrupt(); items.push({type: 'interrupted'}); }
+      if (content.interrupted) { this.interrupt(); this.responding = false; items.push({type: 'interrupted'}); }
+      // A reply begins: the first after a note is the model taking it (it comes before the reply's words, which the handover waits for).
+      if (!this.responding && (content.modelTurn || content.outputTranscription)) {
+        this.responding = true;
+        if (this.noteSent) { this.noteSent = false; items.push({type: 'note_heard', text: this.noteText}); }
+      }
       if (content.inputTranscription) items.push({type: 'speech', who: 'caller', delta: words(content.inputTranscription.text)});
       if (content.outputTranscription) items.push({type: 'speech', who: 'model', delta: words(content.outputTranscription.text)});
       for (const part of content.modelTurn?.parts ?? []) {
@@ -90,7 +103,11 @@ export class GeminiAdapter {
         if (audio === null) items.push({type: 'fatal', reason: 'unsupported_provider_audio'});
         else if (audio.length) items.push({type: 'audio', audio: audio.toString('base64')});
       }
-      if (content.turnComplete) { for (const down of this.downsamplers.values()) down.reset(); const tail = this.framer.flush(); if (tail.length) items.push({type: 'audio', audio: tail.toString('base64')}); }
+      // The reply's audio has all been sent (Twilio may still be playing it): a handover reply moves the caller once it has played.
+      if (content.turnComplete) {
+        for (const down of this.downsamplers.values()) down.reset(); const tail = this.framer.flush(); if (tail.length) items.push({type: 'audio', audio: tail.toString('base64')});
+        this.responding = false; items.push({type: 'audio_done'});
+      }
     }
     for (const call of message.toolCall?.functionCalls ?? []) items.push({type: 'tool', id: call.id, name: call.name, args: call.args});
     if (message.goAway) items.push({type: 'fatal', reason: 'provider_go_away'});

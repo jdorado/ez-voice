@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Gemini Live lines now take a live transfer: with a `transferBinding` the model gets `transfer_call`, and the transfer's outcome
+  (the colleague joined, missed or cannot join) reaches it as a user turn sent between replies, since one sent while it speaks
+  interrupts it. The handover sentence plays before the caller is moved, as on Deepgram and ElevenLabs. Quarre's v25 (Gemini 4 Live)
+  had no live desk without it.
+
 - Deepgram: `cache: true` puts the call's fixed prefix (instructions and tools) into a Gemini context cache through the think relay.
   The first request goes whole and starts the cache; later ones name it (on gemini-3.5-flash-lite a 2.7K-token call prompt was 2,707
   of 2,710 tokens cached, first token 0.43 to 0.50 s against 0.45 to 0.69 s). The cache lives maxCallSeconds plus a minute. A side

@@ -654,3 +654,97 @@ test('elevenlabs: a person who does not answer is released no_answer and the mod
     assert.equal(heard.backend.at(-1).result, 'no_answer');
   } finally {ws.terminate();}
 });
+
+// The same flows on a Gemini Live line: a note is a user turn sent only between replies, and the reply that follows is the model taking it.
+const geminiLine = {accountSid, authToken, origin, number, instructions: 'Synthetic line', provider: 'gemini', model: 'gemini-4-live', apiKey: 'AIza' + 'g'.repeat(35),
+  idleSeconds: 0, answerTone: 'none', handoverMaxMs: 2000};
+async function answeredGemini(heard) {
+  const params = new URLSearchParams({AccountSid: accountSid, To: number, From: caller, CallSid: callerSid});
+  const ticket = (await (await signed(heard.web.port, '/incoming', params)).text()).match(/value="([a-f0-9]+)"/)[1];
+  const ws = new WebSocket(`ws://127.0.0.1:${heard.web.port}/media`, {headers: {'x-twilio-signature': twilioSignature(authToken, origin + '/media')}});
+  const media = []; ws.on('message', raw => media.push(JSON.parse(raw.toString())));
+  await new Promise((resolve, reject) => {ws.once('open', resolve); ws.once('error', reject);});
+  ws.send(JSON.stringify({event: 'start', start: {accountSid, callSid: callerSid, streamSid, customParameters: {ticket}, mediaFormat: {encoding: 'audio/x-mulaw', sampleRate: 8000, channels: 1}}}));
+  await wait(() => heard.sockets[0]?.events.length);
+  const gm = heard.sockets[0];
+  gm.receive({setupComplete: {}});
+  await wait(() => gm.events.some(e => e.clientContent)); // the greeting
+  return {ws, media, gm};
+}
+const askGeminiTransfer = (gm, whisper = '12 Main St: the owner <Ann> wants to talk price.') =>
+  gm.receive({toolCall: {functionCalls: [{id: 'xfer', name: 'transfer_call', args: {whisper}}]}});
+const geminiNotes = gm => gm.events.filter(e => e.clientContent).map(e => e.clientContent.turns[0].parts[0].text).slice(1); // after the greeting
+const geminiSays = (gm, text) => gm.receive({serverContent: {outputTranscription: {text},
+  modelTurn: {parts: [{inlineData: {mimeType: 'audio/pcm;rate=24000', data: Buffer.alloc(960, 0).toString('base64')}}]}}});
+
+test('gemini: a line with the binding declares transfer_call, a refused claim reaches the model as a note, sent once', async t => {
+  const heard = await listener(t, {base: geminiLine, answer: () => ({status: 'busy'})});
+  const {ws, gm} = await answeredGemini(heard);
+  try {
+    assert(gm.events[0].setup.tools[0].functionDeclarations.some(f => f.name === 'transfer_call'));
+    askGeminiTransfer(gm);
+    const result = gm.events.find(e => e.toolResponse)?.toolResponse.functionResponses[0];
+    assert.deepEqual(result.response.result, {status: 'ringing', note: 'Ringing your colleague now. Keep the caller company; do not say goodbye.'});
+    await wait(() => geminiNotes(gm).length === 1);
+    assert.equal(geminiNotes(gm)[0], `(${NOTES.unavailable('busy')})`);
+    assert.equal(gm.events.at(-1).clientContent.turnComplete, true);
+    assert(!heard.twilio.some(r => r.path === '/Calls.json'));
+    geminiSays(gm, 'Juan is tied up right now.'); // the model takes the note: it is not sent again
+    await new Promise(r => setTimeout(r, 700));
+    assert.equal(geminiNotes(gm).length, 1);
+    ws.close(); await wait(() => heard.receipts.length);
+    assert(!heard.receipts[0].transcript.some(x => x.who === 'caller'), 'the note is never caller speech');
+    assert.deepEqual(heard.receipts[0].transfers, [{status: 'busy'}]);
+  } finally {ws.terminate();}
+});
+
+test('gemini: a note that meets a reply in flight waits for its turn to complete', async t => {
+  const heard = await listener(t, {base: geminiLine, answer: () => ({status: 'busy'})});
+  const {ws, gm} = await answeredGemini(heard);
+  try {
+    geminiSays(gm, 'Let me see if he is free.'); // the model is talking
+    askGeminiTransfer(gm);
+    await new Promise(r => setTimeout(r, 1200));
+    assert.equal(geminiNotes(gm).length, 0, 'nothing is sent over a reply in flight');
+    gm.receive({serverContent: {turnComplete: true}});
+    await wait(() => geminiNotes(gm).length === 1);
+    assert.equal(heard.receipts.length, 0); assert.equal(ws.readyState, WebSocket.OPEN);
+  } finally {ws.terminate();}
+});
+
+test('gemini: a person who presses 1 joins, the model hands over in answer to the note, and the caller is moved there', async t => {
+  const heard = await listener(t, {base: geminiLine, answer: body => body.action === 'claim' ? available : {ok: true}});
+  const {ws, media, gm} = await answeredGemini(heard);
+  try {
+    askGeminiTransfer(gm);
+    await wait(() => heard.twilio.some(r => r.path === '/Calls.json'));
+    await callback(heard, 'whisper', {CallStatus: 'in-progress'});
+    const joined = await (await callback(heard, 'confirm', {Digits: '1'})).text();
+    const room = joined.match(/>(transfer-[a-f0-9]{24})</)[1];
+    await wait(() => geminiNotes(gm).length === 1);
+    assert.equal(geminiNotes(gm)[0], `(${NOTES.joined})`);
+    geminiSays(gm, 'Connecting you with Juan now.');
+    gm.receive({serverContent: {turnComplete: true}});
+    await wait(() => media.some(m => m.event === 'mark' && m.mark.name === 'transfer'));
+    assert(!heard.twilio.some(r => r.path === `/Calls/${callerSid}.json`), 'the caller stays on the stream until the handover has played');
+    ws.send(JSON.stringify({event: 'mark', mark: {name: 'transfer'}}));
+    await wait(() => heard.receipts.length);
+    assert.deepEqual(heard.twilio.find(r => r.path === `/Calls/${callerSid}.json`).form, {Twiml: ownerDial(room), TimeLimit: '14400'});
+    const receipt = heard.receipts[0];
+    assert.equal(receipt.reason, 'transferred'); assert.equal(receipt.handover, 'played'); assert.equal(receipt.transfer.personCallSid, personSid);
+    assert.deepEqual(receipt.transcript.map(x => x.text), ['Connecting you with Juan now.']);
+  } finally {ws.terminate();}
+});
+
+test('gemini: a person who does not answer is released no_answer and the model is told they did not pick up', async t => {
+  const heard = await listener(t, {base: geminiLine, answer: body => body.action === 'claim' ? available : {ok: true}});
+  const {ws, gm} = await answeredGemini(heard);
+  try {
+    askGeminiTransfer(gm);
+    await wait(() => heard.twilio.some(r => r.path === '/Calls.json'));
+    assert.equal((await callback(heard, 'status', {CallStatus: 'no-answer'})).status, 204);
+    await wait(() => geminiNotes(gm).length === 1);
+    assert.equal(geminiNotes(gm)[0], `(${NOTES.missed})`);
+    assert.equal(heard.backend.at(-1).result, 'no_answer');
+  } finally {ws.terminate();}
+});
