@@ -1,3 +1,4 @@
+import {connected} from './connected.mjs';
 import {toolDefinitions} from '../phone-tools.mjs';
 import {words} from './transcript.mjs';
 
@@ -62,8 +63,8 @@ export class ElevenLabsAdapter {
   // greeting asked for while the caller's speech is still open leaves their turn unanswered until they repeat it. The bridge asks
   // again when the caller stops (nothing is left to answer if the provider has replied by then), and with `bounded` it greets anyway:
   // a caller turn that never closes (a speech-like background) must not leave the line silent. A reply in flight is never overridden.
-  greet({bounded = false} = {}) { return this.response || (this.callerSpeaking && !bounded) ? [] : (this.greetedAt = Date.now(), [
-    {type: 'conversation.item.create', item: {type: 'message', role: 'user', content: [{type: 'input_text', text: '(The call has connected: answer it.)'}]}},
+  greet({bounded = false, placed = false} = {}) { return this.response || (this.callerSpeaking && !bounded) ? [] : (this.greetedAt = Date.now(), [
+    {type: 'conversation.item.create', item: {type: 'message', role: 'user', content: [{type: 'input_text', text: connected(placed)}]}},
     {type: 'response.create'},
   ]); }
   // A note to the model from the call itself (a transfer's outcome, the handover sentence): a user turn it answers, kept out of the

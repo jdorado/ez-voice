@@ -1,5 +1,6 @@
 import {toolDefinitions} from '../phone-tools.mjs';
 import {words} from './transcript.mjs';
+import {connected} from './connected.mjs';
 import {geminiParameters} from './gemini-schema.mjs';
 import {ulawToPcm, pcmToUlaw, pcmBytes, pcmFromBytes, Downsampler, Framer} from './g711.mjs';
 
@@ -58,7 +59,7 @@ export class GeminiAdapter {
       inputAudioTranscription: {}, outputAudioTranscription: {}}}];
   }
   // Gemini answers turns only: the greeting is a turn that says the call connected, so the model speaks first.
-  greet() { return [{clientContent: {turns: [{role: 'user', parts: [{text: '(The call has connected: answer it.)'}]}], turnComplete: true}}]; }
+  greet({placed = false} = {}) { return [{clientContent: {turns: [{role: 'user', parts: [{text: connected(placed)}]}], turnComplete: true}}]; }
   // Told to answer when it stayed silent after the caller's voice (phone-audio.mjs, NUDGE_MS).
   nudge() { return [{clientContent: {turns: [{role: 'user', parts: [{text: '(Answer what the caller just said.)'}]}], turnComplete: true}}]; }
   // A note to the model from the call itself (a transfer's outcome, the handover sentence): a user turn it answers, kept out of the

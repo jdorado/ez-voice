@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A call-progress tone is no longer taken for the caller's voice. On Gemini lines a far end that played ringback for 77 s had
+  every burst nudged as caller speech, and the model invented a conversation, once with an opt-out (live calls, 2026-12-11). A
+  frame that puts 0.7 or more of its energy on a tone pair (ringback, busy, dial, 400 + 450, 425 Hz) now counts as silence for the
+  silence nudge, the opener's hello and barge-in (`voiceLevel`); on those recordings tones scored 1.0 or more, callers' speech
+  0.13 to 0.25 (median). A placed call answered in silence is now opened ("You placed this call ... open the call") rather than
+  told to "answer it", which drew "How can I help?" from v25 on calls we made.
+
 - Gemini Live lines now take a live transfer: with a `transferBinding` the model gets `transfer_call`, and the transfer's outcome
   (the colleague joined, missed or cannot join) reaches it as a user turn sent between replies, since one sent while it speaks
   interrupts it. The handover sentence plays before the caller is moved, as on Deepgram and ElevenLabs. Quarre's v25 (Gemini 4 Live)

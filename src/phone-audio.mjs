@@ -6,7 +6,7 @@ import {touchTones, KEYPAD} from './phone-keypad.mjs';
 const parseArgs = value => { try { const args = typeof value === 'string' ? JSON.parse(value) : value; return args && typeof args === 'object' && !Array.isArray(args) ? args : {}; } catch { return {}; } };
 import {createAdapter} from './phone-providers/index.mjs';
 import {Transcript} from './phone-providers/transcript.mjs';
-import {RING_CYCLE, audible, level} from './phone-providers/ringback.mjs';
+import {RING_CYCLE, audible, level, voiceLevel} from './phone-providers/ringback.mjs';
 import {PhoneAdvice} from './phone-advice.mjs';
 import {renderOpener} from './phone-opener.mjs';
 import {Ambience} from './phone-ambience.mjs';
@@ -169,10 +169,11 @@ export class PhoneAudio {
     };
     this.silentAnswer = setTimeout(check, this.outboundSilenceMs);
   }
-  // Called with each caller frame on a `lateTranscripts` line: a person's voice (not the model's echo) marks the caller's turn.
+  // Called with each caller frame on a `lateTranscripts` line: a person's voice (not the model's echo, not a call-progress tone such as
+  // ringback) marks the caller's turn.
   watchCaller(payload) {
     const now = Date.now();
-    if (now >= (this.soundUntil ?? 0) + ECHO_TAIL_MS && level(payload) >= BARGE_RMS) { this.voiceAt = now; this.nudged = false; }
+    if (now >= (this.soundUntil ?? 0) + ECHO_TAIL_MS && voiceLevel(payload) >= BARGE_RMS) { this.voiceAt = now; this.nudged = false; }
     if (this.voiceAt === undefined || this.nudged || now - this.voiceAt < NUDGE_MS || (this.modelSoundAt ?? 0) > this.voiceAt) return;
     if (now < (this.soundUntil ?? 0) || this.pendingTools.size || !this.usable) return;
     this.nudged = true; this.stats.nudges = (this.stats.nudges ?? 0) + 1;
@@ -195,7 +196,7 @@ export class PhoneAudio {
     const sound = audible(payload);
     if (sound) this.soundHeardAt = Date.now();
     if (this.opener && this.opener.state !== 'done' && !(this.screenVoicemail && this.opener.state === 'waiting')) {
-      this.listenOpener(level(payload) >= BARGE_RMS); payload = silenceLike(payload);
+      this.listenOpener(voiceLevel(payload) >= BARGE_RMS); payload = silenceLike(payload);
     }
     // Twilio has already answered. Ringback is output only: dropping input here clips an
     // early hello and can turn its remaining syllable into an unrelated caller utterance.
@@ -218,7 +219,7 @@ export class PhoneAudio {
   }
   // Caller sound against the bridge's turn rules (see BARGE_RMS): one Twilio frame (20 ms) at a time.
   listen(payload) {
-    const now = Date.now(), rms = level(payload), modelSounding = now < (this.soundUntil ?? 0);
+    const now = Date.now(), rms = voiceLevel(payload), modelSounding = now < (this.soundUntil ?? 0);
     if (rms >= BARGE_RMS) { this.loudMs = (this.loudMs ?? 0) + 20; this.quietMs = 0; }
     else if ((this.quietMs = (this.quietMs ?? 0) + 20) >= 200) this.loudMs = 0;
     if (this.loudMs >= BARGE_MS) {
@@ -313,7 +314,7 @@ export class PhoneAudio {
   // GREETING_BOUND_MS after the caller's audio was flushed with `bounded`, which overrides an open caller turn but not a reply.
   greet(bounded = false) {
     if (this.closing || this.completed || !(this.config.greet || this.greetSilent) || this.conversationStarted || this.greeted) return;
-    const messages = this.adapter.greet({bounded});
+    const messages = this.adapter.greet({bounded, placed: Boolean(this.greetSilent)});
     this.greetingPending = !messages.length;
     if (!messages.length) return;
     this.greeted = true; this.stats.greetingMs = Date.now() - this.startedAt;

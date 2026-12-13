@@ -1,3 +1,4 @@
+import {connected} from './connected.mjs';
 import {toolDefinitions} from '../phone-tools.mjs';
 import {words} from './transcript.mjs';
 import {geminiParameters} from './gemini-schema.mjs';
@@ -5,7 +6,6 @@ import {geminiParameters} from './gemini-schema.mjs';
 // Deepgram owns the cascaded speech session and turn detection. This adapter only translates
 // its wire protocol; the existing bridge still owns admission, installed tools and cancellation.
 const SOCKET_URL = 'wss://agent.deepgram.com/v1/agent/converse';
-const CONNECTED = '(The call has connected: answer it.)';
 // Upstream descriptions can contain request content and credentials. Retain only
 // known categories/statuses, never the description or arbitrary provider fields.
 function diagnostic(event) {
@@ -129,12 +129,12 @@ export class DeepgramAdapter {
   }
   // A line with a fixed greeting has Deepgram speak it at once (InjectAgentMessage: no language-model request, so the caller hears it
   // in about half a second, not the 3 to 5 s a model-written one takes); otherwise the model is told the call connected and writes it.
-  greet() {
+  greet({placed = false} = {}) {
     if (this.config.greeting) return [{type: 'InjectAgentMessage', message: this.config.greeting}];
-    this.greetingInjected = true; return [{type: 'InjectUserMessage', content: CONNECTED}];
+    this.greetingInjected = connected(placed); return [{type: 'InjectUserMessage', content: this.greetingInjected}];
   }
   injectAgentMessage(message) { return [{type: 'InjectAgentMessage', message}]; }
-  // A note to the model from the call itself (a transfer's outcome): a user turn it answers, kept out of the transcript like CONNECTED.
+  // A note to the model from the call itself (a transfer's outcome): a user turn it answers, kept out of the transcript like the greeting turn.
   injectNote(text) { const content = `(${text})`; this.notes.add(content); return [{type: 'InjectUserMessage', content}]; }
   audioIn(payload) { return [Buffer.from(payload, 'base64')]; }
   parse(event) {
@@ -154,7 +154,7 @@ export class DeepgramAdapter {
       case 'AgentAudioDone': return [{type: 'audio_done'}];
       case 'UserStartedSpeaking': return [{type: 'speech', who: 'caller', start: true}, {type: 'interrupted'}];
       case 'ConversationText':
-        if (this.greetingInjected && event.role === 'user' && event.content === CONNECTED) {this.greetingInjected = false; return [];}
+        if (this.greetingInjected && event.role === 'user' && event.content === this.greetingInjected) {this.greetingInjected = false; return [];}
         if (event.role === 'user' && this.notes.delete(event.content)) return [{type: 'note_heard', text: event.content.slice(1, -1)}];
         return ['user', 'assistant'].includes(event.role) && typeof event.content === 'string'
           ? [{type: 'speech', who: event.role === 'user' ? 'caller' : 'model',
