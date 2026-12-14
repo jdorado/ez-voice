@@ -272,8 +272,13 @@ export async function servePhone(config, {port = 8080, host = '0.0.0.0', startDr
       if (outbound) {
         if (!calls || [...url.searchParams.keys()].some(key=>!['outbound','status'].includes(key)) || [...url.searchParams.keys()].length!==(isStatus?2:1) || !calls.accept(outbound,params,isStatus)) { response.writeHead(403); return response.end(); }
         if (isStatus) { dropWarm(outbound); response.writeHead(204);return response.end(); }
-      } else if (url.search || !lineConfig(config, params.get('To'))) { response.writeHead(403);return response.end(); }
-      const line = outbound ? calls.sender(outbound) : params.get('To');
+      }
+      // A call the operator's backend placed from one of these lines and handed over once answered (a TwiML <Redirect> here,
+      // e.g. a power dialer whose person is already on another call): Twilio still reports it as ours, outbound-api from the
+      // line to the callee. It is answered on its From line as an incoming call is, with the callee as the remote party.
+      const handed = !outbound && params.get('Direction') === 'outbound-api' && !lineConfig(config, params.get('To')) && Boolean(lineConfig(config, params.get('From')));
+      if (!outbound && (url.search || !(handed || lineConfig(config, params.get('To'))))) { response.writeHead(403);return response.end(); }
+      const line = outbound ? calls.sender(outbound) : handed ? params.get('From') : params.get('To');
       response.setHeader('Content-Type', 'text/xml');
       pruneTickets();
       const existing = [...tickets].find(([, ticket]) => ticket.callSid === params.get('CallSid'))?.[0];
@@ -286,7 +291,7 @@ export async function servePhone(config, {port = 8080, host = '0.0.0.0', startDr
       }
       const token = existing || randomBytes(32).toString('hex');
       const ticket = existing ? tickets.get(existing) : {callSid: params.get('CallSid'), expires: Date.now() + 60000, line, outbound: Boolean(outbound), requestId: outbound || undefined, instructions: outbound ? calls.instructions(outbound) : undefined,
-        call: {id: params.get('CallSid'), remote: params.get(outbound ? 'To' : 'From'), line, direction: outbound ? 'out' : 'in', started_at: new Date().toISOString()}};
+        call: {id: params.get('CallSid'), remote: params.get(outbound || handed ? 'To' : 'From'), line, direction: outbound ? 'out' : 'in', ...(handed && {handed: true}), started_at: new Date().toISOString()}};
       if (!existing) {
         tickets.set(token, ticket); // the place is held while the line's instructions are read
         // The line's instructions are read here, at the start of every call (a file is never cached). A file that cannot be
