@@ -529,6 +529,11 @@ test('gemini sets up native tools and sends caller audio as 8 kHz PCM', async ()
   assert.equal(setup.model, 'models/gemini-3.8-live'); assert.deepEqual(setup.generationConfig.responseModalities, ['AUDIO']);
   assert.equal(setup.generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName, 'Puck');
   assert.equal(setup.systemInstruction.parts[0].text, 'Synthetic audio test');
+  assert.deepEqual(setup.realtimeInputConfig, {automaticActivityDetection: {
+    startOfSpeechSensitivity: 'START_SENSITIVITY_HIGH',
+    endOfSpeechSensitivity: 'END_SENSITIVITY_HIGH',
+    silenceDurationMs: 400,
+  }});
   assert.deepEqual(setup.tools, [{functionDeclarations: [{name: 'end_call', description: setup.tools[0].functionDeclarations[0].description, behavior: 'BLOCKING'}]}]);
   assert.deepEqual([setup.inputAudioTranscription, setup.outputAudioTranscription], [{}, {}]);
   audio.input(Buffer.alloc(160, 0xff).toString('base64')); // 20 ms of silence, queued until setupComplete
@@ -1512,4 +1517,35 @@ test('external provider validates url and bridges start, mu-law audio, speech, t
   assert.deepEqual(stats.usage, {turns: 1});
   assert.equal(stats.transcript.length, 2);
   assert(!JSON.stringify(stats).includes(keys.external));
+});
+
+test('external provider drops ringback frames, notifies ringing, closes on ringback limit, and passes voice after pickup', async () => {
+  const ringPcm = Int16Array.from({length: 48000}, (_, i) => i < 16050 ? Math.round(8000 * (Math.sin(2 * Math.PI * 440 * i / 8000) + Math.sin(2 * Math.PI * 480 * i / 8000))) : 0);
+  const ringFrames = Array.from({length: 300}, (_, f) => pcmToUlaw(ringPcm.subarray(f * FRAME, (f + 1) * FRAME)).toString('base64'));
+  const vowel = pcmToUlaw(Int16Array.from({length: FRAME}, (_, i) => Math.round(Array.from({length: 20}, (_, h) => 3000 / (h + 1) * Math.sin(2 * Math.PI * 130 * (h + 1) * i / 8000)).reduce((x, y) => x + y)))).toString('base64');
+  const placed = async () => {
+    const c = await call('external', {url: 'ws://quarre-voice-v26:18740/ez', voice: 'vOZtmBu4RanHWgj2KUOY', call: {id: 'CAextRing', direction: 'out'}, idleSeconds: 0}, {ringbackLimitMs: 1200});
+    await wait(() => c.socket()?.events.length);
+    c.socket().receive({type: 'ready', id: 'v26-ring'});
+    await wait(() => c.ready() === 1);
+    return c;
+  };
+  const ringing = await placed();
+  let at = 0; const tick = setInterval(() => ringing.audio.input(ringFrames[at++ % ringFrames.length]), 20);
+  await sleep(1500); clearInterval(tick);
+  assert.equal(ringing.audio.stats.reason, 'ringback');
+  assert.equal(ringing.socket().events.filter(e => e.type === 'ringing').length, 1);
+  // Only the initial TONE_FRAMES detection window (<25 frames) reached external; silenced ringback frames were dropped.
+  const audioBeforeClose = ringing.socket().events.filter(e => e.type === 'audio').length;
+  assert(audioBeforeClose <= 25, `expected silenced ringback dropped, got ${audioBeforeClose} audio frames`);
+  ringing.socket().close(); await ringing.audio.done;
+
+  const answered = await placed();
+  at = 0; const ring = setInterval(() => answered.audio.input(ringFrames[at++ % ringFrames.length]), 20);
+  await sleep(700); clearInterval(ring);
+  const before = answered.socket().events.filter(e => e.type === 'audio').length;
+  for (let i = 0; i < 10; i++) answered.audio.input(vowel);
+  await wait(() => answered.socket().events.filter(e => e.type === 'audio').length >= before + 8);
+  assert(answered.audio.stats.answeredAfterRingMs > 0);
+  answered.audio.close('test_done'); answered.socket().close(); await answered.audio.done;
 });

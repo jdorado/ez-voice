@@ -16,6 +16,9 @@ export class ExternalAdapter {
   // External pipelines may mix continuous room tone/ambience into outbound audio, so speech events — not raw audio energy — say
   // when the model is speaking for idle hang-up.
   static audioMeansSpeech = false;
+  // External pipelines run their own hello/silence gate on incoming frames: drop silenced ringback frames while the far end still rings
+  // instead of feeding silence that would trip that gate into speaking before anyone answers.
+  static dropRingback = true;
   static supportsTools() { return true; }
 
   constructor(config) { this.config = config; }
@@ -42,6 +45,8 @@ export class ExternalAdapter {
   greet({bounded, placed} = {}) {
     return [{type: 'greet', bounded: Boolean(bounded), placed: Boolean(placed)}];
   }
+
+  ringing() { return [{type: 'ringing'}]; }
 
   audioIn(payload) { return [{type: 'audio', audio: payload}]; }
 
