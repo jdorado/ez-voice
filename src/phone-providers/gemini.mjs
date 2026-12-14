@@ -26,8 +26,8 @@ export class GeminiAdapter {
   static id = 'gemini';
   // Characters a session takes: `instructions` for a line's instruction files joined or a call's brief, `session` for the whole starting
   // text (the instructions with a brief or a caller context). A property of this provider's model, never of a persona.
-  // No limit is documented for Gemini Live's system instruction here; 16,000 characters at session start was verified.
-  static limits = {instructions: 13500, session: 16000};
+  // Gemini Live takes a 128K-token context; the old 13,500 / 16,000 cap came from OpenAI GPT-Live and broke live lines when conduct.md grew.
+  static limits = {instructions: 100000, session: 120000};
   static label = 'Gemini';
   // gemini-4-live (2026-12-02) runs at its default MINIMAL thinking, the only level that keeps BLOCKING tools and turnComplete.
   static models = ['gemini-3.8-live', 'gemini-3.8-live-extended-thinking', 'gemini-4-live'];
@@ -54,6 +54,12 @@ export class GeminiAdapter {
         // The thinking variant refuses a session without a level (close 1007); the plain model refuses one with it.
         ...(c.model.endsWith('-extended-thinking') ? {thinkingConfig: {thinkingLevel: c.thinking ?? 'low'}} : {})},
       systemInstruction: {parts: [{text: c.instructions}]},
+      // Default VAD misses short telephony pickups ("Hello?" went unanswered on 4 of 6 live outbound calls until NUDGE_MS fired at 2.5 s).
+      realtimeInputConfig: {automaticActivityDetection: {
+        startOfSpeechSensitivity: 'START_SENSITIVITY_HIGH',
+        endOfSpeechSensitivity: 'END_SENSITIVITY_HIGH',
+        silenceDurationMs: 400,
+      }},
       ...(c.tools === false ? {} : {tools: [{functionDeclarations: toolDefinitions(c).map(tool => declaration(tool, c.model))}]}),
       // Transcripts of both sides are what the idle hang-up and the receipt use to tell who is speaking.
       inputAudioTranscription: {}, outputAudioTranscription: {}}}];

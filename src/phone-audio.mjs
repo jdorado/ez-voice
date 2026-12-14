@@ -219,14 +219,25 @@ export class PhoneAudio {
   // silence, so no turn is taken for it, until a voice holds ANSWER_FRAMES; that voice, held back meanwhile, then goes on as it was.
   ringGate(payload) {
     const now = Date.now(), frames = Math.ceil(Buffer.from(payload, 'base64').length / FRAME_BYTES), tone = progressTone(payload);
+    const wasRinging = now - (this.toneAt ?? -Infinity) < TONE_HOLD_MS;
     if ((this.toneRun = tone ? (this.toneRun ?? 0) + frames : 0) >= TONE_FRAMES) this.toneAt = now;
     const held = this.held ??= [];
     if (now - (this.toneAt ?? -Infinity) >= TONE_HOLD_MS) return [...held.splice(0), payload];
+    if (!wasRinging && !this.conversationStarted && this.adapter.ringing) {
+      for (const message of this.adapter.ringing()) this.send(message);
+    }
     this.stats.ringingMs = (this.stats.ringingMs ?? 0) + 20 * frames;
+    if (!this.conversationStarted && this.config.call?.direction === 'out' && now - this.startedAt >= this.ringbackLimitMs) {
+      this.close('ringback'); return [];
+    }
     if (!tone && audible(payload)) { held.push(payload); this.heldVoice = (this.heldVoice ?? 0) + frames; this.heldGap = 0; }
     else if (held.length && tone && this.toneRun < TONE_FRAMES) held.push(payload);
     else if (held.length && !tone && (this.heldGap += frames) <= VOICE_GAP_FRAMES) held.push(payload);
-    else { this.heldVoice = 0; return [...held.splice(0), payload].map(silenceLike); }
+    else {
+      this.heldVoice = 0;
+      const suppressed = [...held.splice(0), payload];
+      return this.adapter.constructor.dropRingback && !this.conversationStarted ? [] : suppressed.map(silenceLike);
+    }
     if (this.heldVoice < ANSWER_FRAMES) return [];
     this.toneAt = undefined; this.heldVoice = 0; this.stats.answeredAfterRingMs = now - this.startedAt;
     return held.splice(0);
