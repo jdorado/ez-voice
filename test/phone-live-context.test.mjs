@@ -127,6 +127,37 @@ test('without a context binding a start is handled the moment it arrives, even i
   assert.equal(heard.sockets.length, 1);
 });
 
+// A call we placed from our line to `caller` and handed over once answered (Twilio's <Redirect> to /incoming).
+async function handOver(server, from = config.number, id = 'CA' + '6'.repeat(32)) {
+  const params = new URLSearchParams({AccountSid: config.accountSid, To: caller, From: from, CallSid: id, Direction: 'outbound-api'});
+  const response = await fetch(`http://127.0.0.1:${server.port}/incoming`, {method: 'POST', body: params,
+    headers: {'x-twilio-signature': twilioSignature(config.authToken, config.origin + '/incoming', params)}});
+  const text = await response.text();
+  return {id, ticket: text.match(/value="([a-f0-9]+)"/)?.[1], status: response.status, text};
+}
+
+test('a call we placed from our line and handed over is answered on that line, with the callee as the caller', async t => {
+  const heard = await listener(t, {run: async () => ({status: 'available', text: 'FRESH: the owner of 1 Dummy Lane.'})});
+  const {id, ticket, status} = await handOver(heard.server);
+  assert.equal(status, 200); assert.ok(ticket);
+  const ws = await stream(heard.server);
+  start(ws, id, ticket); media(ws);
+  await wait(() => heard.sockets[0]?.events[0]);
+  assert.match(heard.sockets[0].events[0].session.instructions, /FRESH: the owner of 1 Dummy Lane/);
+  assert.equal(heard.asked[0].remote, caller); assert.equal(heard.asked[0].line, config.number);
+  assert.equal(heard.asked[0].direction, 'in'); assert.equal(heard.asked[0].handed, true);
+  ws.close(); await wait(() => heard.receipts.length === 1);
+});
+
+test('an outbound call that is not from our line, or that is not outbound, is not taken over', async t => {
+  const heard = await listener(t, {run: async () => ({status: 'available', text: 'FRESH'})});
+  assert.equal((await handOver(heard.server, '+15551239999')).status, 403);
+  const params = new URLSearchParams({AccountSid: config.accountSid, To: caller, From: config.number, CallSid: 'CA' + '7'.repeat(32), Direction: 'inbound'});
+  const response = await fetch(`http://127.0.0.1:${heard.server.port}/incoming`, {method: 'POST', body: params,
+    headers: {'x-twilio-signature': twilioSignature(config.authToken, config.origin + '/incoming', params)}});
+  assert.equal(response.status, 403); assert.equal(heard.asked.length, 0);
+});
+
 test('a refused call asks the backend nothing', async t => {
   const heard = await listener(t, {run: async () => ({status: 'available', text: 'FRESH'}), line: {instructions: undefined, instructionsFiles: ['missing.md'], instructionsRoot: tmpdir()}});
   const refused = await ring(heard.server);
