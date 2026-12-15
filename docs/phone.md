@@ -329,10 +329,10 @@ past that is refused before dialing.
 ## Live transfer and connect
 
 `transferBinding: {url, token, deadlineMs}` (shared, `deadlineMs` 500..5000; the URL and token rules of `contextBinding`) names
-the operator's backend that decides who a caller is handed to. Voice knows only that URL, the numbers the backend returns and
-the whisper; it holds no roster. With it, a `deepgram`, `elevenlabs` (Max, the one that calls tools) or `gemini` line's model gets one more tool (openai does not declare it; it takes no note from the call). On gemini a note is a user turn sent only between replies (one sent while the model speaks would interrupt it), and the reply that follows is the model taking it:
+the operator's backend that decides who a caller is handed to. Voice knows only that URL, the Twilio Voice SDK identity and
+ring parameters the backend returns, and the whisper; it holds no roster. With it, a `deepgram`, `elevenlabs` (Max, the one that calls tools) or `gemini` line's model gets one more tool (openai does not declare it; it takes no note from the call). On gemini a note is a user turn sent only between replies (one sent while the model speaks would interrupt it), and the reply that follows is the model taking it:
 
-`transfer_call({whisper})`: `whisper` is 1..300 characters, the brief the colleague reads on their screen before joining (the address, what the owner wants and the gist); the person's phone does not read it.
+`transfer_call({whisper})`: `whisper` is 1..300 characters, the brief the colleague reads on their screen before joining (the address, what the owner wants and the gist); it goes to the backend, which decides what the person's ring shows.
 The model should call it only once the caller agreed to be connected. It returns at once with
 `{status: "ringing", note: "Ringing your colleague now. Keep the caller company; do not say goodbye."}`, because a tool call the
 model waits on silences it; every outcome reaches the model later as a message it answers. One transfer runs per call at a time.
@@ -341,25 +341,27 @@ Each step is one bounded `POST` of JSON to `url` with `Authorization: Bearer <to
 
 - `{"action": "claim", "call": {"id", "call_sid", "line", "number", "direction"}, "whisper"}`: `line` is our Twilio number,
   `number` the other party, `direction` `outbound`, `inbound` or `connect`; `id` is the `phone call` request ID of a placed call,
-  otherwise its Call SID. Answer `{status: "available", claim_id, person, number, caller_id}` (`number` and `caller_id` E.164,
-  `claim_id` 1..200 of letters, digits, `_ . : -`), `{status: "queued", claim_id}` (the person is on another call; the caller
+  otherwise its Call SID. Answer `{status: "available", claim_id, person, client, parameters}` (`client` the person's Twilio
+  Voice SDK identity, 1..121 of letters, digits, `_ . @ -`; `parameters` 1..12 string values, 1..400 characters each (no NUL), keys
+  of letters, digits and `_`, 2000 characters at most URL-encoded: what their app's ring shows; `claim_id` 1..200 of letters,
+  digits, `_ . : -`), `{status: "queued", claim_id}` (the person is on another call; the caller
   waits) or `{status: "busy" | "off" | "none" | "unavailable"}`. A failure, a timeout or an invalid answer counts as `unavailable`.
 - `{"action": "words", "call": {"call_sid", "line", "number"}, "turns": [{"who": "caller" | "model", "text", "atMs"}], "ended": bool}`: the
   call's words for the person's live panel, sent on any call of a line with this binding: at most one POST per 1.5 s while the
   transcript changed (a trailing one carries the last words), one in flight per call, the last 40 turns each time, and one final
   with `ended: true` when the call closes (also when a transfer ends the persona's stream). Answer `{ok: true}`, ignored; a failed
   one is never repeated and never touches the call.
-- `{"action": "joined", "claim_id", "person_call_sid", "room"}` once the person pressed 1 (`room`: the conference name); answer `{ok: true}`.
+- `{"action": "joined", "claim_id", "person_call_sid", "room"}` once the person answered (`room`: the conference name); answer `{ok: true}`.
 - `{"action": "release", "claim_id", "result", "person_call_sid"?, "seconds"?, "person_ended"?}`, once per claim, `result` one of
   `no_answer`, `declined`, `failed`, `abandoned`, `completed` (`seconds`: Twilio's duration of the person's call, on `completed`).
   `person_ended: true` when the person's own leg ended (sent again for a claim whose owner hung up first, so the backend can end the
   person's other claims). Answer `{ok: true, end?: [Call SID]}`: owner calls the listener hangs up.
 - `{"action": "poll", "claim_id"}` every 2 s for a queued claim while its caller is on the line, and for a joined or taken claim
-  while it is open. Answer `{status: "wait"}`, `{status: "ring", person, number, caller_id}` (ring them as for `available`),
+  while it is open. Answer `{status: "wait"}`, `{status: "ring", person, client, parameters}` (ring them as for `available`),
   `{status: "take", person, person_call_sid, hold: {room, call_sid} | null}` (hold that owner, hand over, move this caller and the
   person's existing leg into a new room), `{status: "back", person_call_sid, end}` (resume this held owner, bring the person's leg
-  into their room, hang up `end`), `{status: "pass", claim_id, person, number, caller_id, room}` (the person on this joined or taken
-  call brings in another the backend claimed: ring them with "call for you, press 1" and on 1 put them into `room`, no handover and
+  into their room, hang up `end`), `{status: "pass", claim_id, person, client, parameters, room}` (the person on this joined or taken
+  call brings in another the backend claimed: ring their app and on answer put them into `room`, no handover and
   nobody moved; their claim then polls and releases like a joined one), `{status: "drop"}` (released by the backend; the model
   books a callback) or `{status: "ended"}`.
   While polling a joined or taken claim the listener also reads its owner's call at Twilio; one that ended releases `completed`.
@@ -369,32 +371,35 @@ Each step is one bounded `POST` of JSON to `url` with `Authorization: Bearer <to
   answer `{status: "back", claim_id, room, call_sid}` (that held owner is resumed and the person put into `room`) or `{status: "none"}` (their leg ends).
 
 A refused claim: the model is told the colleague cannot join right now (with the status) and to agree a time for a call back.
-An available one: Twilio rings `number` from `caller_id` for 20 s, recording both channels; when the person answers they hear
-"Quarre call for you. Press 1 to join." (8 s; the brief is on their panel); a `phone connect` request has no panel, so its person hears the whisper, then "Press 1 to join.". The person's callbacks are `origin + pathPrefix + /transfer/whisper|confirm|status`, each
+An available one: Twilio rings `client:<client>?<parameters>` (the parameters reach the app as the call's custom parameters,
+`call.customParameters`) from the call's line for 20 s, recording both channels. The app shows who calls before the person
+answers, so answering is joining: no whisper is spoken and no key is pressed. The person's callbacks are
+`origin + pathPrefix + /transfer/answer|status`, each
 signed by Twilio and checked like `/incoming`; so are `/transfer/after` and `/transfer/hold|quiet` (a held owner hears
 "One moment please, they will be right back." once, then quiet). The person always joins with `endConferenceOnExit` false. The caller stays on the stream with the model the whole time: Twilio drops a
-`<Connect><Stream>` the moment its call is redirected, so the caller moves only after the person confirmed.
+`<Connect><Stream>` the moment its call is redirected, so the caller moves only after the person answered.
 
-- Pressed 1: the backend gets `joined`, the person waits in a conference of their own, the model is told the colleague is on the
-  line and to say one short sentence handing over. Once that reply has played at Twilio (its mark), or 10 s after the 1 at most,
+- Answered: the backend gets `joined`, the person waits in a conference of their own, the model is told the colleague is on the
+  line and to say one short sentence handing over. Once that reply has played at Twilio (its mark), or 10 s after the answer at most,
   the caller's call is redirected into the conference (its Twilio time limit lifted to 4 hours: no model is on it any more). The
   model's call ends with reason `transferred` and `transfer: {person, personCallSid, at}` on its receipt (`call-status` reports
   `transferred`, terminal, for a placed call); it frees its `maxCalls` place, and `maxCallSeconds` and `idleSeconds` stop
   applying. The receipt's transcript is what was said up to the handover. Either side leaving ends the conference; the person's
   call ending is released `completed` with `seconds`.
-- No answer, busy, a failed call, another key, or no key (a mailbox never presses 1): released `no_answer`, `declined` or `failed`,
-  and the model is told the colleague did not pick up. A person who pressed 1 and hung up before the caller arrived is
+- No answer, a decline (the call ends busy), or a failed call (no app registered for the identity): released `no_answer`,
+  `declined` or `failed`, and the model is told the colleague did not pick up. A person who answered and hung up before the caller arrived is
   `declined` and the caller is not moved; a failed redirect is `failed`.
 - The model's call ends while the person rings (the caller hangs up, `end_call`, the time limit): the person's call is cancelled
   and the claim released `abandoned`.
 
 Receipts keep `transfers` (each attempt's status, person and the person's Call SID), `handover` (`played`, `cap` or `closed`)
-and `transferReleaseFailed` when a release went unacknowledged. The fixed line (and a connect's whisper) is spoken to the person by Twilio's `<Say>`.
+and `transferReleaseFailed` when a release went unacknowledged.
 
 `phone connect --to NUMBER --from LINE --request-id ID --whisper - < whisper.txt` (the whisper on stdin, 1..300 characters)
-rings a person before dialing a party: it claims with `{id: ID, call_sid: null, line: LINE, number: NUMBER, direction: "connect"}`.
+rings a person before dialing a party: it claims with `{id: ID, call_sid: null, line: LINE, number: NUMBER, direction: "connect"}`
+and the whisper (the backend puts it on the ring).
 A refused claim exits 3 with `{requestId, status, refused: true}` on stdout and keeps nothing, so the same ID may ask again later.
-Otherwise the person is rung as above, and on 1 the backend gets `joined` and the person's call dials `NUMBER` from `LINE`
+Otherwise the person is rung as above, and on answer the backend gets `joined` and the person's call dials `NUMBER` from `LINE`
 (30 s, recorded from answer on both channels). `phone call-status --request-id ID` reports `ringing_person`, `joined`,
 `completed` (with `seconds`), `no_answer`, `declined` or `failed`. The request ID is idempotent like `phone call`, one ID names
 one call or one connect request, and connect requests outlive a service restart (`transfers.sqlite`). A connect takes no
