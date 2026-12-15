@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A live transfer, a pass and `phone connect` ring the person's app, not their phone. The backend's claim (and a poll's `ring` or
+  `pass`) names a Twilio Voice SDK identity and the string parameters its ring carries (`{client, parameters}` in place of
+  `{number, caller_id}`); the listener rings `client:<identity>` with them as the call's custom parameters, from the call's line,
+  and the person's Answer joins: the whisper and "Press 1 to join." are gone (`/transfer/answer` replaces `/transfer/whisper` and
+  `/transfer/confirm`). A connect's whisper goes to the backend with its claim, for the ring. Quarre's people missed calls and
+  owners' callbacks between a cell that rang and texts that read like missed calls (2026-12-14); their calls are taken in the app.
+
 - A person who picks up after the ring is heard at once. A rising "Hello?" put a frame or two on a ring frequency, which ended the
   voice the ringing line was waiting for, so the hello was dropped and the model greeted 3.6 s later as if the line were silent (lab
   call, 2026-12-13). Inside a voice a tone frame now counts as the voice unless it runs 400 ms; a voice needs 160 ms (was 200) with

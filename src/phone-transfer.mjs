@@ -6,10 +6,12 @@ import {phone, sid} from './phone-provider.mjs';
 import {MAX_WHISPER} from './phone-tools.mjs';
 
 // Handing a caller to a person, and ringing a person before dialing a party (`phone connect`). The operator's backend
-// (transferBinding, phone-plugin-tools.mjs) decides who the person is; this file rings them, plays the whisper, and joins them.
+// (transferBinding, phone-plugin-tools.mjs) decides who the person is and what their ring shows; this file rings the person's
+// Twilio Voice SDK app (`client:<identity>`, the backend's parameters as the call's custom parameters) and joins them.
+// Answering is joining: the app showed who calls before they tapped Answer, so there is no whisper and no key to press.
 //
 // Twilio tears down a <Connect><Stream> the moment its call is redirected, so a live caller stays on the stream, talking with the
-// model, until the person has pressed 1; only then, once the model's handover sentence has played, is the caller moved into the
+// model, until the person has answered; only then, once the model's handover sentence has played, is the caller moved into the
 // conference the person already waits in. The model's tool returns at once (a waiting tool call silences it); every outcome
 // reaches it later as a note (PhoneAudio.note).
 //
@@ -19,7 +21,7 @@ import {MAX_WHISPER} from './phone-tools.mjs';
 // polled too, because a held owner's `back` arrives that way. The person always joins with endConferenceOnExit false (they move
 // between rooms) and their <Dial> carries an `after` action: when the owner they talk to hangs up, the backend says whether a held
 // owner gets them back. A person on a call can pass it: the backend answers a joined or taken claim's poll `pass` with another person
-// it claimed, who is rung (the same "call for you, press 1") into the same room; the first stays until they hang up, and the owner
+// it claimed, whose app is rung the same way into the same room; the first stays until they hang up, and the owner
 // stays with whoever is left. The backend owns the person's session; this file only moves calls and reports.
 const CALLBACK = 'the colleague was pulled into another call; agree a time for them to call the caller back from this number.';
 export const NOTES = {
@@ -37,14 +39,10 @@ const HOLD_SAY = 'One moment please, they will be right back.';
 const ownerDial = room => `<Response><Dial><Conference beep="false" endConferenceOnExit="true">${room}</Conference></Dial></Response>`;
 const requestId = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/.test(value);
 const TOKEN = /^[a-f0-9]{48}$/;
-// The person's call ended before they joined: what the backend is told. A person who answered and pressed another digit declined;
-// one who answered and pressed nothing (a mailbox never presses 1) did not answer.
-const missedResult = (status, entry) => status === 'no-answer' ? 'no_answer' : status === 'busy' || entry.declined ? 'declined'
-  : status === 'completed' ? 'no_answer' : 'failed';
+// The person's call ended before they joined: what the backend is told (an app's Decline ends it busy).
+const missedResult = status => ['no-answer', 'completed'].includes(status) ? 'no_answer' : status === 'busy' ? 'declined' : 'failed';
 // `phone call-status` for a connect request: its row's status while ringing or joined, the release result once it ended.
 const STATUS = {ringing: 'ringing_person', joined: 'joined'};
-// The person's phone says only who calls: the brief is on their panel. A connect request has no panel, so it still says its whisper.
-const JOIN_LIVE = 'Quarre call for you. Press 1 to join.';
 // The call's words go to the backend at most this often, the last WORDS_TURNS turns each time.
 const WORDS_MS = 1500, WORDS_TURNS = 40;
 // While someone listens in (phone-listen.mjs), the words post goes this often with the mixed audio, changed transcript or not.
@@ -60,8 +58,7 @@ export class Transfers {
     const path = join(directory, 'transfers.sqlite'); closeSync(openSync(path, 'a', 0o600));
     this.db = new DatabaseSync(path, {timeout: 0});
     this.db.exec(`CREATE TABLE IF NOT EXISTS connects (id TEXT PRIMARY KEY, line TEXT NOT NULL, recipient TEXT NOT NULL, whisper TEXT NOT NULL,
-      status TEXT NOT NULL, token TEXT UNIQUE, claim_id TEXT, person TEXT, person_number TEXT, caller_id TEXT, person_call_sid TEXT,
-      seconds INTEGER, at TEXT NOT NULL)`);
+      status TEXT NOT NULL, token TEXT UNIQUE, claim_id TEXT, person TEXT, person_call_sid TEXT, seconds INTEGER, at TEXT NOT NULL)`);
   }
   url(kind, token) { return `${this.base}${kind}?t=${token}`; }
   track(promise) { const work = Promise.resolve(promise).catch(() => {}).finally(() => this.work.delete(work)); this.work.add(work); return work; }
@@ -82,7 +79,7 @@ export class Transfers {
       bridge.note(NOTES.unavailable(claim.status));
       return;
     }
-    const entry = {kind: 'live', token: randomBytes(24).toString('hex'), room: 'transfer-' + randomBytes(12).toString('hex'), claim, bridge, whisper,
+    const entry = {kind: 'live', token: randomBytes(24).toString('hex'), room: 'transfer-' + randomBytes(12).toString('hex'), claim, bridge, whisper, line: call.line,
       state: claim.status === 'queued' ? 'queued' : 'ringing'};
     if (!bridge.usable) return this.release(entry, 'abandoned'); // the call ended while the backend answered
     this.entries.set(entry.token, entry);
@@ -130,8 +127,7 @@ export class Transfers {
     if (claim.status === 'queued') await this.backend.release(claim.claim_id, 'abandoned'); // a connect does not wait for a busy person
     if (claim.status !== 'available') { this.db.prepare('DELETE FROM connects WHERE id=?').run(id); return {requestId: id, status: claim.status, refused: true}; }
     const entry = {kind: 'connect', token: randomBytes(24).toString('hex'), requestId: id, line: from, to, whisper: whisper.trim(), claim, state: 'ringing'};
-    this.db.prepare('UPDATE connects SET status=?,token=?,claim_id=?,person=?,person_number=?,caller_id=? WHERE id=?')
-      .run('ringing_person', entry.token, claim.claim_id, claim.person, claim.number, claim.caller_id, id);
+    this.db.prepare('UPDATE connects SET status=?,token=?,claim_id=?,person=? WHERE id=?').run('ringing_person', entry.token, claim.claim_id, claim.person, id);
     this.entries.set(entry.token, entry);
     await this.ring(entry);
     return {...this.receipt(this.row(id)), created: true};
@@ -155,16 +151,17 @@ export class Transfers {
     if (!row) return;
     const ended = !['ringing_person', 'joined'].includes(row.status);
     const entry = {kind: 'connect', token, requestId: row.id, line: row.line, to: row.recipient, whisper: row.whisper, personCallSid: row.person_call_sid ?? undefined,
-      claim: {claim_id: row.claim_id, person: row.person, number: row.person_number, caller_id: row.caller_id},
+      claim: {claim_id: row.claim_id, person: row.person},
       state: ended ? 'ended' : row.status === 'joined' ? 'joined' : 'ringing', ...(ended && {released: true, result: row.status})};
     this.entries.set(token, entry);
     return entry;
   }
 
-  // The person's call: 20 s of ringing, then the whisper (Twilio fetches it when they answer), then their key.
+  // The person's call: their app rings for 20 s, from the line the call is on; Twilio fetches `answer` when they answer.
   async ring(entry) {
     try {
-      const created = await this.provider.createPersonCall({to: entry.claim.number, from: entry.claim.caller_id, url: this.url('whisper', entry.token), statusCallback: this.url('status', entry.token)});
+      const to = `client:${entry.claim.client}?${new URLSearchParams(entry.claim.parameters)}`;
+      const created = await this.provider.createPersonCall({to, from: entry.line, url: this.url('answer', entry.token), statusCallback: this.url('status', entry.token)});
       if (!sid(created?.sid, 'CA')) throw Error('Twilio call response has no Call SID');
       entry.personCallSid ??= created.sid; this.persist(entry);
     } catch {
@@ -189,13 +186,7 @@ export class Transfers {
     if (kind === 'status') { this.track(this.ended(entry, params.get('CallStatus'), params.get('CallDuration'))); return ''; }
     if (kind === 'after') return this.after(token, callSid, params.get('CallStatus'));
     if (entry.state !== 'ringing') return HANGUP;
-    if (kind === 'whisper') {
-      entry.answered = true;
-      const say = entry.kind === 'connect' ? `${entry.whisper} Press 1 to join.` : JOIN_LIVE;
-      return `<Response><Gather input="dtmf" numDigits="1" timeout="8" method="POST" action="${xml(this.url('confirm', token))}"><Say>${xml(say)}</Say></Gather><Hangup/></Response>`;
-    }
-    if (params.get('Digits') !== '1') { entry.declined = true; return HANGUP; }
-    entry.state = 'joined'; this.persist(entry);
+    entry.answered = true; entry.state = 'joined'; this.persist(entry);
     this.track(this.backend.joined(entry.claim.claim_id, entry.personCallSid, entry.room).then(ok => { entry.joinedAcknowledged = ok; }));
     if (entry.kind === 'connect') return `<Response><Dial callerId="${xml(entry.line)}" record="record-from-answer-dual" timeout="30"><Number>${xml(entry.to)}</Number></Dial></Response>`;
     if (entry.kind === 'pass') { entry.state = 'transferred'; this.watch(entry); return `<Response>${this.personDial(entry.room, token)}</Response>`; }
@@ -256,7 +247,7 @@ export class Transfers {
     const next = await this.backend.poll(entry.claim.claim_id);
     if (!this.polling(entry)) return;
     if (next.status === 'ring' && entry.state === 'queued') {
-      entry.claim = {status: 'available', claim_id: entry.claim.claim_id, person: next.person, number: next.number, caller_id: next.caller_id};
+      entry.claim = {status: 'available', claim_id: entry.claim.claim_id, person: next.person, client: next.client, parameters: next.parameters};
       entry.state = 'ringing';
       return this.ring(entry);
     }
@@ -312,9 +303,9 @@ export class Transfers {
   }
   // The person on this call asked to bring in another (the backend claimed them): ring them into this room. Their entry keeps the
   // owner's call (closed bridge, same call id) so it polls the owner's end and its own `back` or `pass` like any joined entry.
-  async pass(entry, {claim_id, person, number, caller_id, room}) {
-    const other = {kind: 'pass', token: randomBytes(24).toString('hex'), room, bridge: entry.bridge, whisper: '', state: 'ringing',
-      claim: {status: 'available', claim_id, person, number, caller_id}};
+  async pass(entry, {claim_id, person, client, parameters, room}) {
+    const other = {kind: 'pass', token: randomBytes(24).toString('hex'), room, bridge: entry.bridge, whisper: '', state: 'ringing', line: entry.line,
+      claim: {status: 'available', claim_id, person, client, parameters}};
     this.entries.set(other.token, other);
     await this.ring(other);
   }
@@ -329,8 +320,8 @@ export class Transfers {
       entry.state = 'ended'; entry.seconds = seconds;
       await this.release(entry, 'completed', seconds, true);
     } else if (!entry.released) {
-      // a person who pressed 1 and hung up before the caller arrived declined after all: the caller is not moved
-      const result = entry.state === 'joined' ? 'declined' : missedResult(status, entry);
+      // a person who answered and hung up before the caller arrived declined after all: the caller is not moved
+      const result = entry.state === 'joined' ? 'declined' : missedResult(status);
       entry.state = 'ended';
       await this.release(entry, result, undefined, true);
       this.missed(entry, result);

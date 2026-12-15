@@ -123,7 +123,8 @@ export function liveContext(provider, call, maxChars) {
 }
 
 // The live transfer: the operator's backend decides who the person is. One POST per step with a bearer token, bounded like the
-// context ask: `claim` {call, whisper} answers {status: available, claim_id, person, number, caller_id}, {status: queued, claim_id}
+// context ask: `claim` {call, whisper} answers {status: available, claim_id, person, client, parameters} (the person's Twilio Voice SDK
+// identity to ring, and the string parameters their ring carries: what their app shows before they answer), {status: queued, claim_id}
 // (the person is on another call) or busy|off|none|unavailable; `poll` {claim_id} answers what a queued, joined or held claim does
 // next (wait|ring|take|back|drop|ended); `after` {person_call_sid} answers whether the person goes back to a held owner once their
 // conference ended; `joined`, `taken`, `returned` answer {ok: true}; `release` answers {ok: true, end?: [Call SID]}, the owner calls
@@ -134,7 +135,13 @@ export function liveContext(provider, call, maxChars) {
 export const validateTransferBinding = value => validateHttpBinding(value, 'transferBinding', 5000);
 export const TRANSFER_RESULTS = ['no_answer', 'declined', 'failed', 'abandoned', 'completed'];
 const claimId = value => typeof value === 'string' && /^[A-Za-z0-9_.:-]{1,200}$/.test(value);
-const e164 = value => typeof value === 'string' && /^\+[1-9]\d{6,14}$/.test(value);
+// A Twilio Client identity, and the custom parameters its ring carries in the query of its `client:` address (bounded so the
+// address stays a sane URL).
+const client = value => typeof value === 'string' && /^[A-Za-z0-9_.@-]{1,121}$/.test(value);
+const parameters = value => value !== null && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length <= 12
+  && Object.entries(value).every(([k, v]) => /^[A-Za-z_][A-Za-z0-9_]{0,39}$/.test(k) && typeof v === 'string' && /^[^\u0000-\u001f]{1,400}$/.test(v))
+  && String(new URLSearchParams(value)).length <= 2000;
+const ring = out => client(out?.client) && parameters(out?.parameters) ? {client: out.client, parameters: {...out.parameters}} : undefined;
 const person = value => typeof value === 'string' && /^[^\u0000-\u001f]{1,200}$/.test(value);
 const room = value => typeof value === 'string' && /^[A-Za-z0-9_.:-]{1,128}$/.test(value);
 const callSids = value => Array.isArray(value) ? value.filter(v => sid(v, 'CA')).slice(0, 50) : [];
@@ -148,9 +155,8 @@ export function httpTransfer(binding, fetchImpl = fetch) {
       try { out = await post({action: 'claim', call, whisper}); } catch { return {status: 'unavailable'}; }
       if (['busy', 'off', 'none', 'unavailable'].includes(out?.status)) return {status: out.status};
       if (out?.status === 'queued' && claimId(out.claim_id)) return {status: 'queued', claim_id: out.claim_id};
-      if (out?.status !== 'available' || !claimId(out.claim_id) || !person(out.person)
-          || !e164(out.number) || !e164(out.caller_id)) return {status: 'unavailable'};
-      return {status: 'available', claim_id: out.claim_id, person: out.person, number: out.number, caller_id: out.caller_id};
+      if (out?.status !== 'available' || !claimId(out.claim_id) || !person(out.person) || !ring(out)) return {status: 'unavailable'};
+      return {status: 'available', claim_id: out.claim_id, person: out.person, ...ring(out)};
     },
     joined: (claim_id, person_call_sid, room) => acknowledged({action: 'joined', claim_id, person_call_sid, room}),
     taken: (claim_id, room, person_call_sid) => acknowledged({action: 'taken', claim_id, room, person_call_sid}),
@@ -169,12 +175,12 @@ export function httpTransfer(binding, fetchImpl = fetch) {
       let out;
       try { out = await post({action: 'poll', claim_id}); } catch { return {status: 'wait'}; }
       if (['drop', 'ended'].includes(out?.status)) return {status: out.status};
-      if (out?.status === 'ring' && person(out.person) && e164(out.number) && e164(out.caller_id)) return {status: 'ring', person: out.person, number: out.number, caller_id: out.caller_id};
+      if (out?.status === 'ring' && person(out.person) && ring(out)) return {status: 'ring', person: out.person, ...ring(out)};
       if (out?.status === 'take' && person(out.person) && sid(out.person_call_sid, 'CA') && (out.hold === null || out.hold === undefined || (room(out.hold?.room) && sid(out.hold?.call_sid, 'CA'))))
         return {status: 'take', person: out.person, person_call_sid: out.person_call_sid, hold: out.hold ? {room: out.hold.room, call_sid: out.hold.call_sid} : null};
       if (out?.status === 'back' && sid(out.person_call_sid, 'CA')) return {status: 'back', person_call_sid: out.person_call_sid, end: callSids(out.end)};
-      if (out?.status === 'pass' && claimId(out.claim_id) && person(out.person) && e164(out.number) && e164(out.caller_id) && room(out.room))
-        return {status: 'pass', claim_id: out.claim_id, person: out.person, number: out.number, caller_id: out.caller_id, room: out.room};
+      if (out?.status === 'pass' && claimId(out.claim_id) && person(out.person) && ring(out) && room(out.room))
+        return {status: 'pass', claim_id: out.claim_id, person: out.person, ...ring(out), room: out.room};
       return {status: 'wait'};
     },
     async after(person_call_sid) {

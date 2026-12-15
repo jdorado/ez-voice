@@ -13,7 +13,7 @@ import {NOTES} from '../src/phone-transfer.mjs';
 import {createAdapter} from '../src/phone-providers/index.mjs';
 
 const accountSid = 'AC' + '1'.repeat(32), authToken = '2'.repeat(32), origin = 'https://phone.example.com', number = '+15551230001';
-const caller = '+15551230002', personNumber = '+15551230009', callerId = '+15551230008', party = '+15551230007';
+const caller = '+15551230002', party = '+15551230007';
 const callerSid = 'CA' + '5'.repeat(32), personSid = 'CA' + '6'.repeat(32), streamSid = 'MZ' + '4'.repeat(32);
 const line = {accountSid, authToken, origin, number, instructions: 'Synthetic line', provider: 'deepgram', apiKey: 'c'.repeat(40),
   llmApiKey: 'AIza' + 'b'.repeat(35), ttsApiKey: 'sk_' + 'a'.repeat(24), idleSeconds: 0, answerTone: 'none', handoverMaxMs: 2000};
@@ -21,7 +21,9 @@ const binding = {url: 'https://ops.example.com/transfer', token: 't'.repeat(24),
 const wait = async fn => {for (let i = 0; i < 300; i++) {if (fn()) return; await new Promise(r => setTimeout(r, 10));} throw Error('Timed out');};
 const waitLong = async fn => {for (let i = 0; i < 60; i++) {if (fn()) return; await new Promise(r => setTimeout(r, 100));} throw Error('Timed out');};
 const conferenceSid = name => 'CF' + Buffer.from(name).toString('hex').padEnd(32, '0').slice(0, 32);
-const available = {status: 'available', claim_id: 'claim-1', person: 'Juan', number: personNumber, caller_id: callerId};
+const ring = {client: 'juan', parameters: {kind: 'transfer', owner: 'Ann Lee', address: '12 Main St, Brooklyn'}};
+const ringTo = 'client:juan?kind=transfer&owner=Ann+Lee&address=12+Main+St%2C+Brooklyn';
+const available = {status: 'available', claim_id: 'claim-1', person: 'Juan', ...ring};
 
 class Deepgram extends EventEmitter {
   readyState = WebSocket.OPEN; bufferedAmount = 0; events = [];
@@ -75,7 +77,7 @@ const askTransfer = (dg, whisper = '12 Main St: the owner <Ann> wants to talk pr
   dg.receive({type: 'FunctionCallRequest', functions: [{id: 'xfer', name: 'transfer_call', arguments: JSON.stringify({whisper}), client_side: true}]});
 const notes = dg => dg.events.filter(e => e.type === 'InjectUserMessage').map(e => e.content).slice(1); // after the greeting
 const personToken = twilio => new URL(twilio.find(r => r.path === '/Calls.json').form.Url).searchParams.get('t');
-const personParams = (extra = {}) => new URLSearchParams({AccountSid: accountSid, CallSid: personSid, From: callerId, To: personNumber, ...extra});
+const personParams = (extra = {}) => new URLSearchParams({AccountSid: accountSid, CallSid: personSid, From: number, To: 'client:juan', ...extra});
 const personDial = (room, token) => `<Dial action="https://phone.example.com/transfer/after?t=${token}" method="POST"><Conference beep="false" startConferenceOnEnter="true" endConferenceOnExit="false" waitUrl="">${room}</Conference></Dial>`;
 const ownerDial = room => `<Response><Dial><Conference beep="false" endConferenceOnExit="true">${room}</Conference></Dial></Response>`;
 const callback = (heard, kind, extra) => signed(heard.web.port, `/transfer/${kind}?t=${personToken(heard.twilio)}`, personParams(extra));
@@ -201,9 +203,10 @@ test('a person who does not answer is released no_answer and the model is told t
     askTransfer(dg);
     await wait(() => heard.twilio.some(r => r.path === '/Calls.json'));
     const create = heard.twilio.find(r => r.path === '/Calls.json').form;
-    assert.equal(create.To, personNumber); assert.equal(create.From, callerId); assert.equal(create.Timeout, '20');
+    // the person's app rings with the backend's parameters, from the line the call is on
+    assert.equal(create.To, ringTo); assert.equal(create.From, number); assert.equal(create.Timeout, '20');
     assert.equal(create.Record, 'true'); assert.equal(create.RecordingChannels, 'dual');
-    assert.match(create.Url, /^https:\/\/phone\.example\.com\/transfer\/whisper\?t=[a-f0-9]{48}$/);
+    assert.match(create.Url, /^https:\/\/phone\.example\.com\/transfer\/answer\?t=[a-f0-9]{48}$/);
     assert.match(create.StatusCallback, /^https:\/\/phone\.example\.com\/transfer\/status\?t=[a-f0-9]{48}$/);
     // a second transfer while the first rings is refused
     dg.receive({type: 'FunctionCallRequest', functions: [{id: 'xfer2', name: 'transfer_call', arguments: '{"whisper":"again"}', client_side: true}]});
@@ -220,31 +223,34 @@ test('a person who does not answer is released no_answer and the model is told t
   } finally {ws.terminate();}
 });
 
-test('a person who hears the whisper and presses another key declined', async t => {
+test('a person who declines in the app declined; a claim that names a phone number, not an app, is unavailable', async t => {
   const heard = await listener(t, {answer: body => body.action === 'claim' ? available : {ok: true}});
   const {ws, dg} = await answered(heard);
   try {
     askTransfer(dg);
     await wait(() => heard.twilio.some(r => r.path === '/Calls.json'));
-    const whisper = await (await callback(heard, 'whisper', {CallStatus: 'in-progress'})).text();
-    assert.match(whisper, /^<Response><Gather input="dtmf" numDigits="1" timeout="8" method="POST" action="https:\/\/phone\.example\.com\/transfer\/confirm\?t=[a-f0-9]{48}"><Say>Quarre call for you\. Press 1 to join\.<\/Say><\/Gather><Hangup\/><\/Response>$/);
-    assert.equal(await (await callback(heard, 'confirm', {Digits: '2'})).text(), '<Response><Hangup/></Response>');
-    await callback(heard, 'status', {CallStatus: 'completed', CallDuration: '9'});
+    assert.equal((await signed(heard.web.port, `/transfer/confirm?t=${personToken(heard.twilio)}`, personParams({Digits: '1'}))).status, 404); // no key path
+    await callback(heard, 'status', {CallStatus: 'busy'});
     await wait(() => heard.backend.some(b => b.action === 'release'));
     assert.equal(heard.backend.find(b => b.action === 'release').result, 'declined');
     assert(!heard.backend.some(b => b.action === 'joined'));
     await wait(() => notes(dg).length === 1);
   } finally {ws.terminate();}
+  const backend = answer => httpTransfer(binding, async () => new Response(JSON.stringify(answer)));
+  const call = {id: 'c', call_sid: null, line: number, number: party, direction: 'connect'};
+  assert.deepEqual(await backend({status: 'available', claim_id: 'c', person: 'Juan', number: '+15551230009', caller_id: number}).claim(call, 'w'), {status: 'unavailable'});
+  assert.deepEqual(await backend({...available, parameters: {kind: 'x'.repeat(401)}}).claim(call, 'w'), {status: 'unavailable'});
+  assert.deepEqual(await backend({...available, client: 'juan?x=1'}).claim(call, 'w'), {status: 'unavailable'});
+  assert.deepEqual(await backend(available).claim(call, 'w'), available);
 });
 
-test('a person who presses 1 joins a conference, the model hands over, and the caller is moved there and leaves the listener', async t => {
+test('a person who answers joins a conference, the model hands over, and the caller is moved there and leaves the listener', async t => {
   const heard = await listener(t, {answer: body => body.action === 'claim' ? available : {ok: true}});
   const {ws, media, dg} = await answered(heard);
   try {
     askTransfer(dg);
     await wait(() => heard.twilio.some(r => r.path === '/Calls.json'));
-    await callback(heard, 'whisper', {CallStatus: 'in-progress'});
-    const joined = await (await callback(heard, 'confirm', {Digits: '1'})).text();
+    const joined = await (await callback(heard, 'answer', {CallStatus: 'in-progress'})).text();
     const room = joined.match(/>(transfer-[a-f0-9]{24})</)[1];
     assert.equal(joined, `<Response>${personDial(room, personToken(heard.twilio))}</Response>`);
     await wait(() => heard.backend.some(b => b.action === 'joined'));
@@ -285,7 +291,7 @@ test('a caller who hangs up while the person rings cancels the person\'s call an
   await wait(() => heard.backend.some(b => b.action === 'release') && heard.twilio.some(r => r.path === `/Calls/${personSid}.json`));
   assert.deepEqual(heard.twilio.find(r => r.path === `/Calls/${personSid}.json`).form, {Status: 'canceled'});
   assert.deepEqual(heard.backend.find(b => b.action === 'release'), {action: 'release', claim_id: 'claim-1', result: 'abandoned', person_call_sid: personSid});
-  assert.equal(await (await callback(heard, 'whisper', {CallStatus: 'in-progress'})).text(), '<Response><Hangup/></Response>');
+  assert.equal(await (await callback(heard, 'answer', {CallStatus: 'in-progress'})).text(), '<Response><Hangup/></Response>');
   await callback(heard, 'status', {CallStatus: 'canceled'});
   await new Promise(r => setTimeout(r, 50));
   assert.equal(heard.backend.filter(b => b.action === 'release').length, 1);
@@ -305,7 +311,7 @@ test('a placed call handed to a person reports transferred to call-status, over 
   assert.equal(calls.pendingCount(), 0);
 });
 
-test('phone connect rings the person, dials the party on 1, reports each status, and is idempotent; a refused claim keeps nothing', async t => {
+test('phone connect rings the person\'s app, dials the party on answer, reports each status, and is idempotent; a refused claim keeps nothing', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'voice-connect-'));
   const calls = new PhoneCalls(directory, line, {});
   t.after(async () => {calls.close(); await rm(directory, {recursive: true, force: true});});
@@ -321,8 +327,8 @@ test('phone connect rings the person, dials the party on 1, reports each status,
   assert.equal((await heard.web.transfers.connect({requestId: 'c1', to: party, from: number, whisper})).created, false);
   await assert.rejects(() => heard.web.transfers.connect({requestId: 'c1', to: '+15551230006', from: number, whisper}), /different destination/);
   assert.equal(heard.twilio.filter(r => r.path === '/Calls.json').length, 1);
-  assert.match(await (await callback(heard, 'whisper', {CallStatus: 'in-progress'})).text(), /<Say>Owner of 12 Main St, wants an offer\. Press 1 to join\.<\/Say>/);
-  assert.equal(await (await callback(heard, 'confirm', {Digits: '1'})).text(), `<Response><Dial callerId="${number}" record="record-from-answer-dual" timeout="30"><Number>${party}</Number></Dial></Response>`);
+  assert.equal(heard.twilio.find(r => r.path === '/Calls.json').form.To, ringTo);
+  assert.equal(await (await callback(heard, 'answer', {CallStatus: 'in-progress'})).text(), `<Response><Dial callerId="${number}" record="record-from-answer-dual" timeout="30"><Number>${party}</Number></Dial></Response>`);
   assert.equal(heard.web.transfers.status('c1').status, 'joined');
   await wait(() => heard.backend.some(b => b.action === 'joined'));
   await callback(heard, 'status', {CallStatus: 'completed', CallDuration: '120'});
@@ -348,12 +354,11 @@ async function handOverPlayed({ws, media, dg}) {
   await wait(() => media.some(m => m.event === 'mark' && m.mark.name === 'transfer'));
   ws.send(JSON.stringify({event: 'mark', mark: {name: 'transfer'}}));
 }
-// An available claim through 1 and the handover: the caller sits in the person's room; resolves to that room.
+// An available claim through the answer and the handover: the caller sits in the person's room; resolves to that room.
 async function transferredCall(heard, call) {
   askTransfer(call.dg);
   await wait(() => heard.twilio.some(r => r.path === '/Calls.json'));
-  await callback(heard, 'whisper', {CallStatus: 'in-progress'});
-  const room = (await (await callback(heard, 'confirm', {Digits: '1'})).text()).match(/>(transfer-[a-f0-9]{24})</)[1];
+  const room = (await (await callback(heard, 'answer', {CallStatus: 'in-progress'})).text()).match(/>(transfer-[a-f0-9]{24})</)[1];
   await handOverPlayed(call);
   await wait(() => heard.receipts.length);
   return room;
@@ -361,7 +366,7 @@ async function transferredCall(heard, call) {
 const participant = (heard, room, callSid) => heard.twilio.filter(r => r.path === `/Conferences/${conferenceSid(room)}/Participants/${callSid}.json`).map(r => r.form);
 const redirectOf = (heard, callSid) => heard.twilio.find(r => r.path === `/Calls/${callSid}.json` && r.form.Twiml)?.form;
 
-test('a queued claim keeps the caller company, polls, and rings the person with the whisper once they are free', async t => {
+test('a queued claim keeps the caller company, polls, and rings the person\'s app once they are free', async t => {
   let next = {status: 'wait'};
   const heard = await listener(t, {settings: {transferPollMs: 20}, answer: body => body.action === 'claim' ? queued : body.action === 'poll' ? next : {ok: true}});
   const call = await answered(heard);
@@ -372,15 +377,14 @@ test('a queued claim keeps the caller company, polls, and rings the person with 
     await wait(() => heard.backend.filter(b => b.action === 'poll').length >= 2);
     assert.deepEqual(heard.backend.find(b => b.action === 'poll'), {action: 'poll', claim_id: 'claim-1'});
     assert(!heard.twilio.some(r => r.path === '/Calls.json'));
-    next = {status: 'ring', person: 'Juan', number: personNumber, caller_id: callerId};
+    next = {status: 'ring', person: 'Juan', ...ring};
     await wait(() => heard.twilio.some(r => r.path === '/Calls.json'));
     const create = heard.twilio.find(r => r.path === '/Calls.json').form;
-    assert.equal(create.To, personNumber); assert.equal(create.From, callerId);
+    assert.equal(create.To, ringTo); assert.equal(create.From, number);
     const polls = heard.backend.filter(b => b.action === 'poll').length;
     await settle(100);
     assert.equal(heard.backend.filter(b => b.action === 'poll').length, polls, 'a ringing claim stops polling');
-    assert.match(await (await callback(heard, 'whisper', {CallStatus: 'in-progress'})).text(), /Press 1 to join\./);
-    await callback(heard, 'confirm', {Digits: '1'});
+    await callback(heard, 'answer', {CallStatus: 'in-progress'});
     await wait(() => heard.backend.some(b => b.action === 'joined'));
     assert.equal(heard.backend.find(b => b.action === 'joined').claim_id, 'claim-1');
   } finally {call.ws.terminate();}
@@ -527,21 +531,19 @@ test('a release that lists owner calls hangs each of them up', async t => {
 
 test('a joined person passes the call: the other person the backend claimed is rung into the same room and joins without a handover', async t => {
   let next = {status: 'wait'};
-  const other = '+15551230006';
   const heard = await listener(t, {settings: {transferPollMs: 20}, answer: body => body.action === 'claim' ? available : body.action === 'poll' ? next : {ok: true}});
   const call = await answered(heard);
   try {
     const room = await transferredCall(heard, call);
     await wait(() => heard.backend.some(b => b.action === 'poll'));
-    next = {status: 'pass', claim_id: 'claim-2', person: 'Milan', number: other, caller_id: callerId, room};
+    next = {status: 'pass', claim_id: 'claim-2', person: 'Milan', client: 'milan', parameters: {kind: 'pass', brief: 'Wants 1.2M'}, room};
     await wait(() => heard.twilio.filter(r => r.path === '/Calls.json').length === 2);
     next = {status: 'wait'};
     const create = heard.twilio.filter(r => r.path === '/Calls.json')[1].form;
-    assert.equal(create.To, other); assert.equal(create.From, callerId);
+    assert.equal(create.To, 'client:milan?kind=pass&brief=Wants+1.2M'); assert.equal(create.From, number);
     const token = new URL(create.Url).searchParams.get('t');
     const hit = (kind, extra) => signed(heard.web.port, `/transfer/${kind}?t=${token}`, personParams(extra));
-    assert.match(await (await hit('whisper', {CallStatus: 'in-progress'})).text(), /Quarre call for you\. Press 1 to join\./);
-    assert.equal(await (await hit('confirm', {Digits: '1'})).text(), `<Response>${personDial(room, token)}</Response>`);
+    assert.equal(await (await hit('answer', {CallStatus: 'in-progress'})).text(), `<Response>${personDial(room, token)}</Response>`);
     await wait(() => heard.backend.some(b => b.action === 'joined' && b.claim_id === 'claim-2'));
     assert.deepEqual(heard.backend.find(b => b.claim_id === 'claim-2' && b.action === 'joined'), {action: 'joined', claim_id: 'claim-2', person_call_sid: personSid, room});
     assert.equal(heard.twilio.filter(r => r.form.Twiml).length, 1, 'nobody is moved: the owner and the first person stay in the room');
@@ -619,8 +621,7 @@ test('elevenlabs: a person who presses 1 joins, the model hands over in answer t
   try {
     askElevenTransfer(dg);
     await wait(() => heard.twilio.some(r => r.path === '/Calls.json'));
-    await callback(heard, 'whisper', {CallStatus: 'in-progress'});
-    const joined = await (await callback(heard, 'confirm', {Digits: '1'})).text();
+    const joined = await (await callback(heard, 'answer', {CallStatus: 'in-progress'})).text();
     const room = joined.match(/>(transfer-[a-f0-9]{24})</)[1];
     await wait(() => elevenNotes(dg).length === 1);
     assert.equal(elevenNotes(dg)[0], `(${NOTES.joined})`);
@@ -718,8 +719,7 @@ test('gemini: a person who presses 1 joins, the model hands over in answer to th
   try {
     askGeminiTransfer(gm);
     await wait(() => heard.twilio.some(r => r.path === '/Calls.json'));
-    await callback(heard, 'whisper', {CallStatus: 'in-progress'});
-    const joined = await (await callback(heard, 'confirm', {Digits: '1'})).text();
+    const joined = await (await callback(heard, 'answer', {CallStatus: 'in-progress'})).text();
     const room = joined.match(/>(transfer-[a-f0-9]{24})</)[1];
     await wait(() => geminiNotes(gm).length === 1);
     assert.equal(geminiNotes(gm)[0], `(${NOTES.joined})`);
