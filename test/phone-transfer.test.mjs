@@ -241,6 +241,9 @@ test('a person who declines in the app declined; a claim that names a phone numb
   assert.deepEqual(await backend({status: 'available', claim_id: 'c', person: 'Juan', number: '+15551230009', caller_id: number}).claim(call, 'w'), {status: 'unavailable'});
   assert.deepEqual(await backend({...available, parameters: {kind: 'x'.repeat(401)}}).claim(call, 'w'), {status: 'unavailable'});
   assert.deepEqual(await backend({...available, client: 'juan?x=1'}).claim(call, 'w'), {status: 'unavailable'});
+  assert.deepEqual(await backend({...available, parameters: {}}).claim(call, 'w'), {status: 'unavailable'});
+  const lines = {...available, parameters: {kind: 'transfer', brief: 'Owner wants cash.\nCall back after 5.\t'}}; // a brief may hold lines
+  assert.deepEqual(await backend(lines).claim(call, 'w'), lines);
   assert.deepEqual(await backend(available).claim(call, 'w'), available);
 });
 
@@ -615,7 +618,7 @@ test('elevenlabs: a note that meets a reply in flight waits for it, and a note r
   } finally {ws.terminate();}
 });
 
-test('elevenlabs: a person who presses 1 joins, the model hands over in answer to the note, and the caller is moved there', async t => {
+test('elevenlabs: a person who answers joins, the model hands over in answer to the note, and the caller is moved there', async t => {
   const heard = await listener(t, {base: elevenLine, answer: body => body.action === 'claim' ? available : {ok: true}});
   const {ws, media, dg} = await answeredEleven(heard);
   try {
@@ -713,7 +716,7 @@ test('gemini: a note that meets a reply in flight waits for its turn to complete
   } finally {ws.terminate();}
 });
 
-test('gemini: a person who presses 1 joins, the model hands over in answer to the note, and the caller is moved there', async t => {
+test('gemini: a person who answers joins, the model hands over in answer to the note, and the caller is moved there', async t => {
   const heard = await listener(t, {base: geminiLine, answer: body => body.action === 'claim' ? available : {ok: true}});
   const {ws, media, gm} = await answeredGemini(heard);
   try {

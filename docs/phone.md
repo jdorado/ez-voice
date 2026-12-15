@@ -342,7 +342,7 @@ Each step is one bounded `POST` of JSON to `url` with `Authorization: Bearer <to
 - `{"action": "claim", "call": {"id", "call_sid", "line", "number", "direction"}, "whisper"}`: `line` is our Twilio number,
   `number` the other party, `direction` `outbound`, `inbound` or `connect`; `id` is the `phone call` request ID of a placed call,
   otherwise its Call SID. Answer `{status: "available", claim_id, person, client, parameters}` (`client` the person's Twilio
-  Voice SDK identity, 1..121 of letters, digits, `_ . @ -`; `parameters` at most 12 string values, 1..400 characters each, keys
+  Voice SDK identity, 1..121 of letters, digits, `_ . @ -`; `parameters` 1..12 string values, 1..400 characters each (no NUL), keys
   of letters, digits and `_`, 2000 characters at most URL-encoded: what their app's ring shows; `claim_id` 1..200 of letters,
   digits, `_ . : -`), `{status: "queued", claim_id}` (the person is on another call; the caller
   waits) or `{status: "busy" | "off" | "none" | "unavailable"}`. A failure, a timeout or an invalid answer counts as `unavailable`.

@@ -138,8 +138,9 @@ const claimId = value => typeof value === 'string' && /^[A-Za-z0-9_.:-]{1,200}$/
 // A Twilio Client identity, and the custom parameters its ring carries in the query of its `client:` address (bounded so the
 // address stays a sane URL).
 const client = value => typeof value === 'string' && /^[A-Za-z0-9_.@-]{1,121}$/.test(value);
-const parameters = value => value !== null && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length <= 12
-  && Object.entries(value).every(([k, v]) => /^[A-Za-z_][A-Za-z0-9_]{0,39}$/.test(k) && typeof v === 'string' && /^[^\u0000-\u001f]{1,400}$/.test(v))
+const parameters = value => value !== null && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length >= 1
+  && Object.keys(value).length <= 12
+  && Object.entries(value).every(([k, v]) => /^[A-Za-z_][A-Za-z0-9_]{0,39}$/.test(k) && typeof v === 'string' && /^[^\u0000]{1,400}$/.test(v))
   && String(new URLSearchParams(value)).length <= 2000;
 const ring = out => client(out?.client) && parameters(out?.parameters) ? {client: out.client, parameters: {...out.parameters}} : undefined;
 const person = value => typeof value === 'string' && /^[^\u0000-\u001f]{1,200}$/.test(value);
