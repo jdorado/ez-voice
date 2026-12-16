@@ -44,6 +44,7 @@ export class GeminiAdapter {
   constructor(config) {
     this.config = config;
     this.framer = new Framer(); this.downsamplers = new Map(); this.carry = Buffer.alloc(0);
+    this.reply = 0; // each reply's number: the bridge mutes one by it (see `mute`)
   }
 
   connection() { return {url: `${SOCKET_URL}?key=${encodeURIComponent(this.config.apiKey)}`, headers: {}}; }
@@ -98,14 +99,15 @@ export class GeminiAdapter {
       if (content.interrupted) { this.interrupt(); this.responding = false; items.push({type: 'interrupted'}); }
       // A reply begins: the first after a note is the model taking it (it comes before the reply's words, which the handover waits for).
       if (!this.responding && (content.modelTurn || content.outputTranscription)) {
-        this.responding = true;
+        this.responding = true; this.reply += 1;
         if (this.noteSent) { this.noteSent = false; items.push({type: 'note_heard', text: this.noteText}); }
       }
       if (content.inputTranscription) items.push({type: 'speech', who: 'caller', delta: words(content.inputTranscription.text)});
-      if (content.outputTranscription) items.push({type: 'speech', who: 'model', delta: words(content.outputTranscription.text)});
+      if (content.outputTranscription) items.push({type: 'speech', who: 'model', response: this.reply, delta: words(content.outputTranscription.text)});
       for (const part of content.modelTurn?.parts ?? []) {
         if (typeof part.inlineData?.data !== 'string' || !String(part.inlineData.mimeType).startsWith('audio/pcm')) continue;
         if (part.inlineData.data.length > 1000000) { items.push({type: 'fatal', reason: 'invalid_provider_audio'}); continue; }
+        if (this.muted === this.reply) continue;
         const audio = this.audioOut(part.inlineData);
         if (audio === null) items.push({type: 'fatal', reason: 'unsupported_provider_audio'});
         else if (audio.length) items.push({type: 'audio', audio: audio.toString('base64')});
@@ -120,6 +122,9 @@ export class GeminiAdapter {
     if (message.goAway) items.push({type: 'fatal', reason: 'provider_go_away'});
     return items;
   }
+  // Drop the rest of a reply's audio (it spoke a tool's name, see `muteToolSpeech`); its tool call still arrives. Gemini 4 Live said
+  // "end_call" aloud on a placed call to a phone menu (CAff8928, 2026-12-15: "Call end." was heard) instead of calling it.
+  mute(response) { if (response) this.muted = response; }
   // A final tool (end_call) gets no answer: with one, the model narrates it ("The call has ended") after its goodbye.
   toolResult(id, name, output, {final = false} = {}) {
     return final ? [] : [{toolResponse: {functionResponses: [{id, name, response: {result: output}}]}}];
