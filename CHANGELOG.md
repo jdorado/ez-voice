@@ -3,7 +3,8 @@
 ## Unreleased
 
 - A placed call on a Gemini line opens as soon as the callee's hello ends (250 ms of voice, 400 ms of quiet): the model is told
-  it placed the call and the person just answered. Before, Gemini 4 Live's own turn detection let a short "Hello?" wait for the
+  it placed the call and the line just answered, a person to open the call, a recording or a call gate to handle as its
+  instructions say (a gate's "Press any key to continue." first drew "Hi, is this Catherine?"). Before, Gemini 4 Live's own turn detection let a short "Hello?" wait for the
   2.5 s nudge on 18 of 33 placed calls (a median 3.8 s from the hello to the first word; 10 owners hung up within 10 s) and once
   greeted an owner it had called with "Thanks for calling back" (Quarre, 2026-12-11 to 12-16). Receipt: `helloAnswer`.
 

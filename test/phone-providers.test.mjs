@@ -835,7 +835,7 @@ test('a placed call on a Gemini line opens as the callee\'s hello ends, told it 
   // "Hello?" (500 ms of voice), then quiet: the opening is asked for within OPENER_QUIET_MS, before any nudge, and only once
   const hello = await placed();
   await frames(hello, vowel, 25); await frames(hello, quiet, 30);
-  assert.deepEqual(hello.turns(), ['(You placed this call and the person just answered: open the call.)']);
+  assert.deepEqual(hello.turns(), ['(You placed this call and the line just answered with what you heard: a person, open the call; a recording or a call gate, handle it as your instructions say.)']);
   assert.equal(hello.audio.stats.helloAnswer, true); assert(hello.audio.stats.greetingMs > 0);
   hello.socket().receive({serverContent: {modelTurn: {parts: [{inlineData: {mimeType: 'audio/pcm;rate=24000', data: Buffer.alloc(9600, 0x40).toString('base64')}}]}}});
   await frames(hello, quiet, 50);
@@ -844,7 +844,7 @@ test('a placed call on a Gemini line opens as the callee\'s hello ends, told it 
   // a first turn of 2.5 s of voice (a mailbox greeting) is no hello: no opening is asked for
   const long = await placed();
   await frames(long, vowel, 125); await frames(long, quiet, 30);
-  assert(!long.turns().some(t => t.includes('person just answered')));
+  assert(!long.turns().some(t => t.includes('line just answered')));
   assert.equal(long.audio.stats.helloAnswer, undefined);
   await long.audio.close('test_done');
   // a reply the model began on its own stands: no opening on top of it
