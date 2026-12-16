@@ -4,7 +4,7 @@
 // container for each one (about 2.5 s on a live host), and a speech provider gives up on a turn that waits for a few.
 import {CoreTools} from './plugin-tools.mjs';
 import {frames} from './protocol.mjs';
-import {sid} from './phone-provider.mjs';
+import {phone, sid} from './phone-provider.mjs';
 
 function validateHttpBinding(value, name, maxMs) { // name: contextBinding or toolBinding
   const invalid = `Invalid phone ${name.replace('Binding', '')} binding`;
@@ -157,7 +157,7 @@ export function httpTransfer(binding, fetchImpl = fetch) {
       if (['busy', 'off', 'none', 'unavailable'].includes(out?.status)) return {status: out.status};
       if (out?.status === 'queued' && claimId(out.claim_id)) return {status: 'queued', claim_id: out.claim_id};
       if (out?.status !== 'available' || !claimId(out.claim_id) || !person(out.person) || !ring(out)) return {status: 'unavailable'};
-      return {status: 'available', claim_id: out.claim_id, person: out.person, ...ring(out)};
+      return {status: 'available', claim_id: out.claim_id, person: out.person, ...ring(out), ...(phone(out.callerId) && {callerId: out.callerId})};
     },
     joined: (claim_id, person_call_sid, room) => acknowledged({action: 'joined', claim_id, person_call_sid, room}),
     taken: (claim_id, room, person_call_sid) => acknowledged({action: 'taken', claim_id, room, person_call_sid}),
