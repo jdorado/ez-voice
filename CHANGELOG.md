@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A connect's claim answer may name `callerId` (E.164): the party is dialed from that number instead of `--from`, so a
+  person with their own number (Quarre's Milan) shows it to the owner while the line's schedule still places the connect. Kept
+  with the request, so a restart keeps it.
+
 - A live transfer, a pass and `phone connect` ring the person's app, not their phone. The backend's claim (and a poll's `ring` or
   `pass`) names a Twilio Voice SDK identity and the string parameters its ring carries (`{client, parameters}` in place of
   `{number, caller_id}`); the listener rings `client:<identity>` with them as the call's custom parameters, from the call's line,

@@ -343,6 +343,18 @@ test('phone connect rings the person\'s app, dials the party on answer, reports 
   await assert.rejects(() => heard.web.transfers.connect({requestId: 'c2', to: party, from: number, whisper: 'x'.repeat(301)}), /1\.\.300/);
 });
 
+test('phone connect dials the party from the callerId the claim names, also after a restart', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'voice-connect-id-'));
+  const calls = new PhoneCalls(directory, line, {});
+  t.after(async () => {calls.close(); await rm(directory, {recursive: true, force: true});});
+  const own = '+15551230009';
+  const heard = await listener(t, {calls, answer: body => body.action === 'claim' ? {...available, callerId: own} : {ok: true}});
+  await heard.web.transfers.connect({requestId: 'c9', to: party, from: number, whisper: 'Owner called back.'});
+  assert.equal(heard.twilio.find(r => r.path === '/Calls.json').form.From, number); // the person's ring still comes from the line
+  heard.web.transfers.entries.clear(); // a restart: the callback finds the request in its row
+  assert.equal(await (await callback(heard, 'answer', {CallStatus: 'in-progress'})).text(), `<Response><Dial callerId="${own}" record="record-from-answer-dual" timeout="30"><Number>${party}</Number></Dial></Response>`);
+});
+
 // A person holding several owners: queued claims, take, back and the `after` return (src/phone-transfer.mjs).
 const legSid = 'CA' + '9'.repeat(32), heldSid = 'CA' + '7'.repeat(32), otherSid = 'CA' + '3'.repeat(32);
 const queued = {status: 'queued', claim_id: 'claim-1'};

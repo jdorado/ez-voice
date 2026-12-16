@@ -59,6 +59,8 @@ export class Transfers {
     this.db = new DatabaseSync(path, {timeout: 0});
     this.db.exec(`CREATE TABLE IF NOT EXISTS connects (id TEXT PRIMARY KEY, line TEXT NOT NULL, recipient TEXT NOT NULL, whisper TEXT NOT NULL,
       status TEXT NOT NULL, token TEXT UNIQUE, claim_id TEXT, person TEXT, person_call_sid TEXT, seconds INTEGER, at TEXT NOT NULL)`);
+    // the number the dialed party sees, when the backend's claim names one (an older file gains the column)
+    if (!this.db.prepare('PRAGMA table_info(connects)').all().some(c => c.name === 'caller_id')) this.db.exec('ALTER TABLE connects ADD COLUMN caller_id TEXT');
   }
   url(kind, token) { return `${this.base}${kind}?t=${token}`; }
   track(promise) { const work = Promise.resolve(promise).catch(() => {}).finally(() => this.work.delete(work)); this.work.add(work); return work; }
@@ -126,8 +128,10 @@ export class Transfers {
     const claim = await this.backend.claim({id, call_sid: null, line: from, number: to, direction: 'connect'}, whisper.trim());
     if (claim.status === 'queued') await this.backend.release(claim.claim_id, 'abandoned'); // a connect does not wait for a busy person
     if (claim.status !== 'available') { this.db.prepare('DELETE FROM connects WHERE id=?').run(id); return {requestId: id, status: claim.status, refused: true}; }
-    const entry = {kind: 'connect', token: randomBytes(24).toString('hex'), requestId: id, line: from, to, whisper: whisper.trim(), claim, state: 'ringing'};
-    this.db.prepare('UPDATE connects SET status=?,token=?,claim_id=?,person=? WHERE id=?').run('ringing_person', entry.token, claim.claim_id, claim.person, id);
+    // The party sees the number the backend's claim names (`callerId`, e.g. the person's own), else the line.
+    const callerId = phone(claim.callerId) ? claim.callerId : from;
+    const entry = {kind: 'connect', token: randomBytes(24).toString('hex'), requestId: id, line: from, callerId, to, whisper: whisper.trim(), claim, state: 'ringing'};
+    this.db.prepare('UPDATE connects SET status=?,token=?,claim_id=?,person=?,caller_id=? WHERE id=?').run('ringing_person', entry.token, claim.claim_id, claim.person, callerId, id);
     this.entries.set(entry.token, entry);
     await this.ring(entry);
     return {...this.receipt(this.row(id)), created: true};
@@ -150,7 +154,7 @@ export class Transfers {
     const row = this.db?.prepare('SELECT * FROM connects WHERE token=?').get(token);
     if (!row) return;
     const ended = !['ringing_person', 'joined'].includes(row.status);
-    const entry = {kind: 'connect', token, requestId: row.id, line: row.line, to: row.recipient, whisper: row.whisper, personCallSid: row.person_call_sid ?? undefined,
+    const entry = {kind: 'connect', token, requestId: row.id, line: row.line, callerId: row.caller_id ?? row.line, to: row.recipient, whisper: row.whisper, personCallSid: row.person_call_sid ?? undefined,
       claim: {claim_id: row.claim_id, person: row.person},
       state: ended ? 'ended' : row.status === 'joined' ? 'joined' : 'ringing', ...(ended && {released: true, result: row.status})};
     this.entries.set(token, entry);
@@ -188,7 +192,7 @@ export class Transfers {
     if (entry.state !== 'ringing') return HANGUP;
     entry.answered = true; entry.state = 'joined'; this.persist(entry);
     this.track(this.backend.joined(entry.claim.claim_id, entry.personCallSid, entry.room).then(ok => { entry.joinedAcknowledged = ok; }));
-    if (entry.kind === 'connect') return `<Response><Dial callerId="${xml(entry.line)}" record="record-from-answer-dual" timeout="30"><Number>${xml(entry.to)}</Number></Dial></Response>`;
+    if (entry.kind === 'connect') return `<Response><Dial callerId="${xml(entry.callerId)}" record="record-from-answer-dual" timeout="30"><Number>${xml(entry.to)}</Number></Dial></Response>`;
     if (entry.kind === 'pass') { entry.state = 'transferred'; this.watch(entry); return `<Response>${this.personDial(entry.room, token)}</Response>`; }
     this.track(this.handOver(entry));
     return `<Response>${this.personDial(entry.room, token)}</Response>`;
