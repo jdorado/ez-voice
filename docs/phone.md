@@ -274,7 +274,7 @@ dropped with the stream, and later turns are never screened. Ambiguous greetings
 handled by the call instructions.
 
 A placed call on a Gemini line (no fixed opener: the model writes its first words) opens when the callee's hello ends: 250 ms
-of voice, then 400 ms of quiet, and the model is sent "(You placed this call and the person just answered: open the call.)"
+of voice, then 400 ms of quiet, and the model is sent "(You placed this call and the line just answered with what you heard: a person, open the call; a recording or a call gate, handle it as your instructions say.)"
 (`helloAnswer` and `greetingMs` in the receipt). A first turn with more than 2 s of voice is no hello and stays with the
 provider and the voicemail screen; a reply the model already began stands. Left to Gemini's own turn detection, a short
 "Hello?" waited for the nudge on half the placed calls and the model sometimes took a call it placed for a callback.
