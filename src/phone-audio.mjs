@@ -30,6 +30,12 @@ const SILENT_ANSWER_MS = 3000;
 // transcript arrives seconds after the words, so it cannot say the caller spoke) the caller's voice on the line decides instead: after
 // this long with no model audio since the caller's voice stopped, the model is nudged to answer, once per caller turn.
 const NUDGE_MS = 2500;
+// A placed call on such a line (no fixed opener: the model writes its first words) opens when the callee's hello ends: told it placed
+// the call, the model speaks at once. Left to Gemini 4 Live's own turn detection, a short "Hello?" went unanswered on 18 of 33 placed
+// calls until the nudge (a median 3.8 s from the hello to our first word; 10 of the 33 owners hung up within 10 s, most mid-opening), and
+// one owner we had called was greeted "Thanks for calling back, how can I help you?" (live calls, 2026-12-11 to 12-16). A first turn
+// with more than HELLO_MAX_MS of voice is no hello (a mailbox greeting, a screener): it stays with the provider and the voicemail screen.
+const HELLO_MAX_MS = 2000;
 // Turn-taking the bridge owns for a provider that leaves it to it (`bridgeTurns`). The model is cut off only by caller sound loud enough to
 // be a person talking (RMS about -33 dBFS) for BARGE_MS: a callee's handset echoed the model's own voice back at -39 to -45 dBFS, and a
 // click or a breath lasts a frame or two (live calls, 2026-11-16). ECHO_TAIL_MS after the model's last audio its echo can still arrive.
@@ -185,12 +191,26 @@ export class PhoneAudio {
   // Called with each caller frame on a `lateTranscripts` line: a person's voice (not the model's echo, not a call-progress tone such as
   // ringback) marks the caller's turn.
   watchCaller(payload) {
-    const now = Date.now();
-    if (now >= (this.soundUntil ?? 0) + ECHO_TAIL_MS && voiceLevel(payload) >= BARGE_RMS) { this.voiceAt = now; this.nudged = false; }
+    const now = Date.now(), voiced = now >= (this.soundUntil ?? 0) + ECHO_TAIL_MS && voiceLevel(payload) >= BARGE_RMS;
+    if (voiced) { this.voiceAt = now; this.nudged = false; }
+    this.openOnHello(payload, voiced, now);
     if (this.voiceAt === undefined || this.nudged || now - this.voiceAt < NUDGE_MS || (this.modelSoundAt ?? 0) > this.voiceAt) return;
     if (now < (this.soundUntil ?? 0) || this.pendingTools.size || !this.usable) return;
     this.nudged = true; this.stats.nudges = (this.stats.nudges ?? 0) + 1;
     for (const message of this.adapter.nudge()) this.send(message);
+  }
+  // A placed call's opening on a line without a fixed opener (see HELLO_MAX_MS): the callee's voice for at least OPENER_HELLO_MS, then
+  // OPENER_QUIET_MS of quiet, as the opener lines hear a hello. Asked once, and only while the model has not begun a reply of its own
+  // (its late transcript of the hello is no reply: on the 2026-12-15 call it arrived, and the model still waited for the nudge).
+  openOnHello(payload, voiced, now) {
+    if (this.config.call?.direction !== 'out' || this.config.greet || this.opener || this.greeted || this.hello?.done || !this.usable) return;
+    const hello = this.hello ??= {voicedMs: 0};
+    if (voiced) { hello.voicedMs += Buffer.from(payload, 'base64').length / 8; hello.lastAt = now; return; }
+    if (hello.voicedMs < OPENER_HELLO_MS || now - hello.lastAt < OPENER_QUIET_MS) return;
+    hello.done = true;
+    if (hello.voicedMs > HELLO_MAX_MS || this.adapter.responding || this.modelSoundAt !== undefined || this.pendingTools.size) return;
+    this.greeted = true; Object.assign(this.stats, {helloAnswer: true, greetingMs: now - this.startedAt});
+    for (const message of this.adapter.greet({placed: 'hello'})) this.send(message);
   }
   // Whether a placed call's far end is still ringing: a call-progress tone in the last ring cycle. One that rang past RINGBACK_LIMIT_MS
   // with nobody answering is closed here.

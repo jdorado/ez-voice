@@ -823,6 +823,39 @@ test('a placed call whose far end still rings is neither opened nor answered, an
   await answered.audio.close('test_done');
 });
 
+test('a placed call on a Gemini line opens as the callee\'s hello ends, told it placed the call; a long first turn is left to the provider', async () => {
+  const vowel = pcmToUlaw(Int16Array.from({length: FRAME}, (_, i) => Math.round(Array.from({length: 20}, (_, h) => 3000 / (h + 1) * Math.sin(2 * Math.PI * 130 * (h + 1) * i / 8000)).reduce((x, y) => x + y)))).toString('base64');
+  const quiet = Buffer.alloc(160, 0xff).toString('base64');
+  const placed = async () => {
+    const c = await call('gemini', {idleSeconds: 0, call: {id: 'CA1', direction: 'out'}});
+    await wait(() => c.socket()?.events.length); c.socket().receive({setupComplete: {}}); await wait(() => c.ready() === 1);
+    return {...c, turns: () => c.socket().events.map(e => e.clientContent?.turns?.[0]?.parts?.[0]?.text).filter(Boolean)};
+  };
+  const frames = async (c, frame, n) => { for (let i = 0; i < n; i++) { c.audio.input(frame); await sleep(20); } };
+  // "Hello?" (500 ms of voice), then quiet: the opening is asked for within OPENER_QUIET_MS, before any nudge, and only once
+  const hello = await placed();
+  await frames(hello, vowel, 25); await frames(hello, quiet, 30);
+  assert.deepEqual(hello.turns(), ['(You placed this call and the person just answered: open the call.)']);
+  assert.equal(hello.audio.stats.helloAnswer, true); assert(hello.audio.stats.greetingMs > 0);
+  hello.socket().receive({serverContent: {modelTurn: {parts: [{inlineData: {mimeType: 'audio/pcm;rate=24000', data: Buffer.alloc(9600, 0x40).toString('base64')}}]}}});
+  await frames(hello, quiet, 50);
+  assert.equal(hello.turns().length, 1, 'no second opening and no nudge once the model speaks');
+  await hello.audio.close('test_done');
+  // a first turn of 2.5 s of voice (a mailbox greeting) is no hello: no opening is asked for
+  const long = await placed();
+  await frames(long, vowel, 125); await frames(long, quiet, 30);
+  assert(!long.turns().some(t => t.includes('person just answered')));
+  assert.equal(long.audio.stats.helloAnswer, undefined);
+  await long.audio.close('test_done');
+  // a reply the model began on its own stands: no opening on top of it
+  const own = await placed();
+  await frames(own, vowel, 25);
+  own.socket().receive({serverContent: {outputTranscription: {text: 'Hi'}}});
+  await frames(own, quiet, 30);
+  assert.deepEqual(own.turns(), []);
+  await own.audio.close('test_done');
+});
+
 test('an answered call rings on while the session starts, through streamed silence, and stops at the first words', async () => {
   const {RING_CYCLE, audible, voiceLevel, level} = await import('../src/phone-providers/ringback.mjs');
   const words = RING_CYCLE[0]; // a frame of tone: audible, as speech is

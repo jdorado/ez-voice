@@ -12,7 +12,7 @@ import {ExternalAdapter} from './external.mjs';
 // its constructor keeps the validated `config` (model and voice resolved) as `this.config`; and:
 //   connection()                 -> {url, headers}, or a promise of it (ElevenLabs mints a client secret first)
 //   start()                      -> messages sent as soon as the socket opens
-//   greet({bounded, placed})     -> messages that ask the model to speak first on an answered call (`placed`: one we dialed, answered in silence; [] when unsupported or declined for
+//   greet({bounded, placed})     -> messages that ask the model to speak first on an answered call (`placed`: one we dialed, answered in silence, or 'hello': answered with a short hello, on a `lateTranscripts` line; [] when unsupported or declined for
 //                                   now; `bounded` is the bridge's last ask, 5 s after the caller's audio was flushed)
 //   audioIn(base64 mu-law 8 kHz) -> messages carrying one chunk of the caller's audio
 //   parse(providerEvent)         -> normalized items (Buffer for a binaryAudio provider):

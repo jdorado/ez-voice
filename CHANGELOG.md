@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A placed call on a Gemini line opens as soon as the callee's hello ends (250 ms of voice, 400 ms of quiet): the model is told
+  it placed the call and the person just answered. Before, Gemini 4 Live's own turn detection let a short "Hello?" wait for the
+  2.5 s nudge on 18 of 33 placed calls (a median 3.8 s from the hello to the first word; 10 owners hung up within 10 s) and once
+  greeted an owner it had called with "Thanks for calling back" (Quarre, 2026-12-11 to 12-16). Receipt: `helloAnswer`.
+
 - A connect's claim answer may name `callerId` (E.164): the party is dialed from that number instead of `--from`, so a
   person with their own number (Quarre's Milan) shows it to the owner while the line's schedule still places the connect. Kept
   with the request, so a restart keeps it.
