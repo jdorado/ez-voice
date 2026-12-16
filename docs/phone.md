@@ -273,6 +273,12 @@ closes with `reason: "voicemail"` and `voicemailMs`; a reply already begun is
 dropped with the stream, and later turns are never screened. Ambiguous greetings are
 handled by the call instructions.
 
+A placed call on a Gemini line (no fixed opener: the model writes its first words) opens when the callee's hello ends: 250 ms
+of voice, then 400 ms of quiet, and the model is sent "(You placed this call and the person just answered: open the call.)"
+(`helloAnswer` and `greetingMs` in the receipt). A first turn with more than 2 s of voice is no hello and stays with the
+provider and the voicemail screen; a reply the model already began stands. Left to Gemini's own turn detection, a short
+"Hello?" waited for the nudge on half the placed calls and the model sometimes took a call it placed for a callback.
+
 A placed call can be answered by the network while the far end still rings (a VoIP number that forwards the call). A
 call-progress tone (ringback, busy, dial, 400 + 450 or 425 Hz) heard for 400 ms in a row marks the line as ringing for the
 next 6.5 s: the caller's audio then reaches the provider as silence, the silent-answer greeting and a fixed opener wait, and
