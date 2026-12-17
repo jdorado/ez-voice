@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- An `external` line may carry a `standby`: the listener asks the pipeline before each call whether it can speak (`GET /available`) and
+  opens the call on the standby's provider when it does not clearly say yes. `label` names a line's settings on the receipt. Seven of
+  Quarre's lines answered in silence for hours when their pipeline's speech quota ran out (2026-12-16).
+
 - A placed call on a Gemini line opens as soon as the callee's hello ends (250 ms of voice, 400 ms of quiet): the model is told
   it placed the call and the line just answered, a person to open the call, a recording or a call gate to handle as its
   instructions say (a gate's "Press any key to continue." first drew "Hi, is this Catherine?"). Before, Gemini 4 Live's own turn detection let a short "Hello?" wait for the

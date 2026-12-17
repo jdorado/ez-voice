@@ -49,7 +49,7 @@ async function save(path, value) {
 }
 // A line is one Twilio number with its own speech provider, voice, key and instructions. One install serves
 // several lines (`lines`); the old single-line form (the line's fields at the top level) is one line.
-const LINE_KEYS = ['provider','model','voice','language','thinking','apiKey','llmApiKey','ttsApiKey','ttsModel','ttsSpeed','pronunciations','eotThreshold','eotTimeoutMs','greetingFile','greeting','openerFile','opener','ambienceDb','number','instructions','tools','toolModel','toolEffort','answerTone','instructionsFiles','instructionsRoot','advice','skipVoicemail','keypad','cache','url'];
+const LINE_KEYS = ['provider','model','voice','language','thinking','apiKey','llmApiKey','ttsApiKey','ttsModel','ttsSpeed','pronunciations','eotThreshold','eotTimeoutMs','greetingFile','greeting','openerFile','opener','ambienceDb','number','instructions','tools','toolModel','toolEffort','answerTone','instructionsFiles','instructionsRoot','advice','skipVoicemail','keypad','cache','url','label','standby'];
 const SHARED_KEYS = ['accountSid','authToken','origin','maxCallSeconds','idleSeconds','pathPrefix','maxCalls','lines','toolBinding','adviceBinding','contextBinding','transferBinding'];
 function validateLine(line) {
   if (!line || typeof line !== 'object' || Array.isArray(line) || Object.keys(line).some(k => !LINE_KEYS.includes(k))) throw Error('Invalid phone line fields');
@@ -104,7 +104,16 @@ function validateLine(line) {
   if (line.advice && !Adapter.prototype.withAdvice && !Adapter.prototype.adviceMessages) throw Error(`advice needs a provider that takes a coach note during a call (${Object.values(PROVIDERS).filter(p => p.prototype.withAdvice || p.prototype.adviceMessages).map(p => p.id).join(', ')})`);
   if (line.toolModel !== undefined && !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(line.toolModel)) throw Error('toolModel must be a model name');
   if (line.toolEffort !== undefined && !['none','minimal','low','medium','high','xhigh','max'].includes(line.toolEffort)) throw Error('toolEffort must be a reasoning effort');
-  return {...line, provider: Adapter.id, model, voice, ...(Adapter.defaultTtsModel && {ttsModel: line.ttsModel ?? Adapter.defaultTtsModel}), ...(files ? {instructionsFiles: [...line.instructionsFiles]} : {instructions})};
+  if (line.label !== undefined && (typeof line.label !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(line.label))) throw Error('label must be a short name (letters, digits, . _ -)');
+  let standby;
+  if (line.standby !== undefined) {
+    if (!Adapter.available) throw Error(`standby needs a provider that says whether it can take a call (${Object.values(PROVIDERS).filter(p => p.available).map(p => p.id).join(', ')})`);
+    if (!line.standby || typeof line.standby !== 'object' || Array.isArray(line.standby) || line.standby.number !== undefined || line.standby.standby !== undefined) throw Error('standby must be one set of line settings, without a number or a standby of its own');
+    standby = validateLine({...line.standby, number: line.number, ...(line.standby.instructionsFiles !== undefined && line.standby.instructionsRoot === undefined && line.instructionsRoot !== undefined && {instructionsRoot: line.instructionsRoot})});
+    if (standby.advice) throw Error('a standby takes no advice');
+    delete standby.number;
+  }
+  return {...line, provider: Adapter.id, model, voice, ...(standby && {standby}), ...(Adapter.defaultTtsModel && {ttsModel: line.ttsModel ?? Adapter.defaultTtsModel}), ...(files ? {instructionsFiles: [...line.instructionsFiles]} : {instructions})};
 }
 // The runtime configuration: the shared fields, `lines`, and the first line's fields at the top level (the
 // install's primary line, which the single-line commands and older callers read).
@@ -143,6 +152,18 @@ const storedConfig = config => Object.fromEntries(Object.entries(config).filter(
 // The configuration a call on this line runs with, or undefined for a number the install does not serve.
 const linesOf = config => config.lines ?? [config];
 export const lineConfig = (config, number) => { const line = linesOf(config).find(l => l.number === number); return line && {...storedConfig(config), ...line}; };
+// The settings one call runs on: the line's, or its standby's when the line's provider says it cannot take a call now. Chosen once per
+// call, before its session opens; `standbyReason` (a code) goes on the call's receipt.
+export async function callSettings(config, number, fetchImpl, choice = lineAvailable(config, number, fetchImpl)) {
+  const answer = await choice, settings = lineConfig(config, number);
+  if (!settings?.standby) return settings;
+  const {standby, ...line} = settings;
+  return answer.available ? line : {...storedConfig(config), ...standby, number, standbyReason: answer.reason};
+}
+const lineAvailable = async (config, number, fetchImpl) => {
+  const line = lineConfig(config, number);
+  return line?.standby ? providerClass(line).available(line, {fetch: fetchImpl}) : {available: true};
+};
 export function twilioSignature(token, url, params = new URLSearchParams()) {
   let data = url;
   for (const key of [...new Set(params.keys())].sort()) for (const value of [...new Set(params.getAll(key))].sort()) data += key + value;
@@ -208,8 +229,16 @@ export async function servePhone(config, {port = 8080, host = '0.0.0.0', startDr
   // callee answers instead of seconds after: one per request, closed when the call ends unanswered or is refused, taken when it
   // connects with the same instructions, never kept past the ring (Twilio rings 45 s).
   const WARM_SECONDS = 60, warmups = new Map(), wanted = new Set(); // request ID -> {bridge, timer}; wanted: the dialed requests still waiting for their session
+  // A placed call on a line with a standby is given one of the two at the dial and keeps it: whoever answers waits for no check, and a
+  // session opened while it rang is the one it runs on.
+  const chosen = new Map(); // request ID -> the promise of the line's availability
+  const settingsOf = (number, requestId) => {
+    const choice = chosen.get(requestId) ?? lineAvailable(config, number, fetchImpl);
+    if (requestId) chosen.set(requestId, choice);
+    return callSettings(config, number, fetchImpl, choice);
+  };
   const dropWarm = requestId => {
-    wanted.delete(requestId);
+    wanted.delete(requestId); chosen.delete(requestId);
     const entry = warmups.get(requestId); if (!entry) return;
     warmups.delete(requestId); clearTimeout(entry.timer); entry.bridge.close('unanswered');
   };
@@ -220,12 +249,13 @@ export async function servePhone(config, {port = 8080, host = '0.0.0.0', startDr
   };
   const warm = async (requestId, {from, to, brief}) => {
     try {
-      const settings = lineConfig(config, from ?? config.number);
+      wanted.add(requestId); // before the first wait, so a call dropped meanwhile opens nothing
+      const settings = await settingsOf(from ?? config.number, requestId);
+      if (!wanted.has(requestId)) return;
       if (settings && (settings.openerFile || settings.opener)) { const first = await placedOpener(settings, brief); if (first) renderOpener(settings, first, fetchImpl).catch(() => {}); }
       // a session opened at the dial carries none of the call's relays: only a line without them can use one (its opener it carries;
       // a speech-to-speech line screens voicemail in the bridge, no relay, so it can)
-      if (unavailable || !settings || !providerClass(settings).warm || settings.advice || settings.thinking !== undefined || settings.ttsSpeed !== undefined || settings.pronunciations !== undefined || providerClass(settings).dialogue?.(settings.ttsModel)) return;
-      wanted.add(requestId);
+      if (unavailable || !settings || !providerClass(settings).warm || settings.advice || settings.thinking !== undefined || settings.ttsSpeed !== undefined || settings.pronunciations !== undefined || providerClass(settings).dialogue?.(settings.ttsModel)) { wanted.delete(requestId); return; }
       const limits = limitsFor(settings.provider), text = withBrief(settings.instructionsFiles ? await instructionsFromFiles(settings, limits.instructions) : settings.instructions, brief);
       const opener = await placedOpener(settings, brief);
       if (!wanted.delete(requestId) || unavailable || text.length > limits.session || warmups.has(requestId)) return; // the call was dropped, or the service stopped, while the files were read
@@ -297,7 +327,8 @@ export async function servePhone(config, {port = 8080, host = '0.0.0.0', startDr
         // The line's instructions are read here, at the start of every call (a file is never cached). A file that cannot be
         // read refuses the call as a full line does, and the failure (the file's path and a code, never its text) is recorded.
         ticket.loading = (async () => { try {
-          const settings = lineConfig(config, line);
+          const settings = ticket.settings = await settingsOf(line, ticket.requestId);
+          chosen.delete(ticket.requestId);
           if (settings) { ticket.limits = limitsFor(settings.provider); ticket.lineText = settings.instructionsFiles ? await instructionsFromFiles(settings, ticket.limits.instructions) : settings.instructions; ticket.instructionsSha256 = instructionsDigest(ticket.lineText); }
           // a fixed first line: a placed call's opener (deepgram, elevenlabs), or a Deepgram line's greeting of a call it answers
           if (settings && outbound) ticket.greeting = await placedOpener(settings, ticket.instructions);
@@ -357,7 +388,7 @@ export async function servePhone(config, {port = 8080, host = '0.0.0.0', startDr
         if (message.event === 'start' && !started) {
           started = true; clearTimeout(timeout);
           const start = message.start, ticket = tickets.get(start?.customParameters?.ticket);
-          const line = ticket && lineConfig(config, ticket.line);
+          const line = ticket?.settings;
           if (!ticket || !line || ticket.claimed || ticket.lineText === undefined || ticket.expires < Date.now() || ticket.callSid !== start.callSid || start.accountSid !== config.accountSid ||
               actives.has(start.callSid) || !sid(start.streamSid, 'MZ') || start.mediaFormat?.encoding !== 'audio/x-mulaw' || start.mediaFormat?.sampleRate !== 8000 || start.mediaFormat?.channels !== 1) return ws.close();
           ticket.claimed = true; // a ticket starts one call, also while its live context is awaited
@@ -402,6 +433,8 @@ export async function servePhone(config, {port = 8080, host = '0.0.0.0', startDr
           actives.set(start.callSid, {bridge, outbound: ticket.outbound});
           if (thinkToken) thinkers.set(thinkToken, bridge);
           if (speechToken) speakers.set(speechToken, {bridge});
+          if (line.label) bridge.stats.label = line.label;
+          if (line.standbyReason) bridge.stats.standby = {reason: line.standbyReason};
           if (asked) bridge.stats.callerContext = Boolean(ticket.context);
           if (live) bridge.stats.callerContextLive = {status: live.status, milliseconds: live.ms}; // never the text
           bridge.stats.instructionsSha256 = ticket.instructionsSha256; // which instructions this call ran with (never their text)
@@ -468,7 +501,7 @@ export async function phoneCommand(state, args, {stdin = process.stdin} = {}) {
   if (!stored && command === 'doctor') return {configured: false, providers: Object.keys(PROVIDERS), model: 'gpt-live-1', nativeTools: false, liveVerified: false};
   if (!stored) throw Error('Phone is not configured; use phone configure with private stdin');
   const config = validatePhoneConfig(stored);
-  if (command === 'doctor') return {configured: true, provider: config.provider, model: config.model, transfer: Boolean(config.transferBinding), tools: config.tools !== false && providerClass(config).supportsTools(config.model), origin: config.origin, number: config.number, lines: await Promise.all(config.lines.map(async l => ({number: l.number, provider: l.provider, model: l.model, ...(l.ttsModel && {ttsModel: l.ttsModel}), ...(l.ttsSpeed !== undefined && {ttsSpeed: l.ttsSpeed}), ...(l.pronunciations && {pronunciations: l.pronunciations}), ...(l.eotThreshold !== undefined && {eotThreshold: l.eotThreshold}), ...(l.eotTimeoutMs !== undefined && {eotTimeoutMs: l.eotTimeoutMs}), ...(l.greetingFile && {greetingFile: l.greetingFile}), ...(l.advice && {advice: true}), limits: limitsFor(l.provider), ...(l.instructionsFiles && await inspectInstructions(l, limitsFor(l.provider).instructions))}))), maxCalls: config.maxCalls, outbound: true, nativeTools: false, liveVerified: false};
+  if (command === 'doctor') return {configured: true, provider: config.provider, model: config.model, transfer: Boolean(config.transferBinding), tools: config.tools !== false && providerClass(config).supportsTools(config.model), origin: config.origin, number: config.number, lines: await Promise.all(config.lines.map(async l => ({number: l.number, provider: l.provider, model: l.model, ...(l.ttsModel && {ttsModel: l.ttsModel}), ...(l.ttsSpeed !== undefined && {ttsSpeed: l.ttsSpeed}), ...(l.pronunciations && {pronunciations: l.pronunciations}), ...(l.eotThreshold !== undefined && {eotThreshold: l.eotThreshold}), ...(l.eotTimeoutMs !== undefined && {eotTimeoutMs: l.eotTimeoutMs}), ...(l.greetingFile && {greetingFile: l.greetingFile}), ...(l.advice && {advice: true}), ...(l.label && {label: l.label}), ...(l.standby && {standby: {provider: l.standby.provider, model: l.standby.model, ...(l.standby.label && {label: l.standby.label})}}), limits: limitsFor(l.provider), ...(l.instructionsFiles && await inspectInstructions(l, limitsFor(l.provider).instructions))}))), maxCalls: config.maxCalls, outbound: true, nativeTools: false, liveVerified: false};
   if (command === 'probe') {
     // Every line's provider session, the first line's result at the top level as before.
     const probes = [];
