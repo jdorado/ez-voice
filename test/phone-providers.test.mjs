@@ -598,6 +598,29 @@ test('gemini model audio becomes whole 20 ms mu-law frames, a barge-in clears Tw
   assert(!JSON.stringify(stats).includes(keys.gemini));
 });
 
+test('gemini: a reply that speaks a tool name loses the rest of its audio but keeps its tool call', async () => {
+  const {audio, twilio, socket, ready} = await call('gemini', {idleSeconds: 0});
+  await wait(() => socket()?.events.length); socket().receive({setupComplete: {}}); await wait(() => ready() === 1);
+  const chunk = () => ({serverContent: {modelTurn: {parts: [{inlineData: {mimeType: 'audio/pcm;rate=24000', data: pcmBytes(tone(500, 24000, 20)).toString('base64')}}]}}});
+  const said = text => socket().receive({serverContent: {outputTranscription: {text}}});
+  const media = () => twilio.sent.filter(m => m.event === 'media').length;
+  try {
+    said('Thanks, '); for (let i = 0; i < 5; i++) socket().receive(chunk());
+    socket().receive({serverContent: {turnComplete: true}});
+    assert.equal(audio.stats.mutedToolSpeech, undefined); const before = media(); assert(before > 0);
+    said('end_'); said('call{} That is quite alright,');
+    assert.deepEqual(twilio.sent.at(-1), {event: 'clear', streamSid});
+    for (let i = 0; i < 5; i++) socket().receive(chunk());
+    assert.equal(media(), before, 'none of the muted reply reaches the phone');
+    assert.equal(audio.stats.mutedToolSpeech.length, 1);
+    socket().receive({serverContent: {turnComplete: true}});
+    said('Hello again.'); for (let i = 0; i < 5; i++) socket().receive(chunk());
+    assert(media() > before, 'the next reply is heard');
+    socket().receive({toolCall: {functionCalls: [{id: 'fc-1', name: 'end_call', args: {}}]}});
+    assert.deepEqual(audio.stats.tools, ['end_call']);
+  } finally { audio.close('test'); socket().close(); await audio.done; }
+});
+
 test('gemini audio at an unsupported rate, a goAway and a provider close code end the call without leaking the key', async () => {
   const strange = await call('gemini', {idleSeconds: 0});
   await wait(() => strange.socket()?.events.length); strange.socket().receive({setupComplete: {}});
