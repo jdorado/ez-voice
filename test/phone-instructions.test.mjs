@@ -88,6 +88,20 @@ test('a call reads its instruction files fresh at its start, joins them with a b
   assert.equal(receipt.instructionsSha256, sha(second)); assert.notEqual(sha(first), sha(second));
 });
 
+test('a line with inboundInstructionsFiles answers with those files only, and refuses a call they cannot start', async t => {
+  const root = await folder(t, {'persona.md': 'You are Alice.', 'sell.md': 'Open with the offer.', 'desk.md': 'You work the front desk.'});
+  const fx = await listener(t, validatePhoneConfig({...base, instructionsRoot: root, instructionsFiles: ['persona.md', 'sell.md'], inboundInstructionsFiles: ['persona.md', 'desk.md']}));
+  const call = await ring(fx); await wait(() => fx.sessions[0]?.events.some(e => e.type === 'session.start'));
+  const desk = 'You are Alice.\n\nYou work the front desk.';
+  assert(started(fx.sessions[0]).startsWith(desk + '\n\nThis is an incoming call'));
+  assert.equal(started(fx.sessions[0]).includes('offer'), false);
+  assert.equal((await hangUp(fx, call)).instructionsSha256, sha(desk));
+  await unlink(join(root, 'desk.md'));
+  assert.equal((await ring(fx)).ws, undefined); // never the files of the calls it places
+  assert.throws(() => validatePhoneConfig({...base, instructions: 'x', inboundInstructionsFiles: ['a.md']}), /with instructionsFiles only/);
+  assert.throws(() => validatePhoneConfig({...base, instructionsRoot: root, instructionsFiles: ['a.md'], inboundInstructionsFiles: ['../a.md']}), /inboundInstructionsFiles must list/);
+});
+
 test('an unreadable file refuses an inbound call like a full line, records the failure and holds no place', async t => {
   const root = await folder(t, {'a.md': 'Persona A', 'b.md': 'Persona B'});
   const fx = await listener(t, validatePhoneConfig({...base, pathPrefix: '/voice-a', instructionsRoot: root, instructionsFiles: ['a.md', 'b.md']}));

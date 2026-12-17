@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A line may name `inboundInstructionsFiles`: the files a call it receives starts with, in place of `instructionsFiles`. One set for
+  both jobs made a line answer people who rang with its sales opening (Quarre, 2026-12-16). Without it nothing changes.
+- The backend's answer to the caller-context question may say `transfer: false`: that call's model gets no `transfer_call`. Told only
+  in words that nobody was free, a model offered the transfer anyway.
+- A transfer that fails no longer tells the model the colleague "was pulled into another call", which it repeated to callers.
+
 - A placed call on a Gemini line opens as soon as the callee's hello ends (250 ms of voice, 400 ms of quiet): the model is told
   it placed the call and the line just answered, a person to open the call, a recording or a call gate to handle as its
   instructions say (a gate's "Press any key to continue." first drew "Hi, is this Catherine?"). Before, Gemini 4 Live's own turn detection let a short "Hello?" wait for the

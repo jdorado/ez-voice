@@ -108,6 +108,10 @@ instead of `instructions`; setting both is refused, and `instructionsFiles` requ
 `instructionsRoot` may also be set on a line inside `lines`, where it wins over the top-level one (which is the default of
 every line that uses files). Configuration checks the shape only; the files need not exist when it is saved.
 
+Answering the phone and placing a call are different jobs. `inboundInstructionsFiles` (the same kind of list, beside
+`instructionsFiles`) names the files a call the line receives starts with, in place of `instructionsFiles`; a file both jobs
+share is named in both. Without it every call starts with `instructionsFiles`. `phone doctor` reports both lists.
+
 At the start of every call (an inbound call's ticket; an outbound call when it is dialed, to stop a call that could not
 start, and again when it is answered) each file is read again as UTF-8 (a leading byte order mark is dropped) and the
 files are joined in the order listed with one blank line between them. The result is used exactly where a line's
@@ -312,7 +316,8 @@ model's words) and, when the line's instructions leave room for one, `"max_chars
 can still hold, since it shares the provider's session limit (16,000 characters today) with those instructions, so a backend answers with the fullest text that fits and not one
 cut off in the middle), and takes `{call_id, status, context?}` as JSON: `available` with `context.text` (1..6000 characters, background
 for the model, never read out; where it differs from the line's instructions it wins), `no_match` (the backend knows nothing of
-this caller) or `unavailable`. Voice holds no records of its own and decides nothing about what may be said.
+this caller) or `unavailable`. Any of them may add `transfer: false`: nobody can take this call now, so its model is told so and
+not given `transfer_call` (without it, a line with a `transferBinding` declares the tool and the backend decides when it is called). Voice holds no records of its own and decides nothing about what may be said.
 
 The question goes out in parallel with the answer to Twilio, so the webhook never waits for it; the media stream's start waits
 for the answer up to `deadlineMs`, and the audio behind it waits in order. `no_match`, and a late, failed, mismatched or invalid

@@ -23,7 +23,8 @@ import {MAX_WHISPER} from './phone-tools.mjs';
 // owner gets them back. A person on a call can pass it: the backend answers a joined or taken claim's poll `pass` with another person
 // it claimed, whose app is rung the same way into the same room; the first stays until they hang up, and the owner
 // stays with whoever is left. The backend owns the person's session; this file only moves calls and reports.
-const CALLBACK = 'the colleague was pulled into another call; agree a time for them to call the caller back from this number.';
+// The true reason only: "pulled into another call" was said of people who had simply not picked up.
+const CALLBACK = 'they could not come to the phone; agree a time for a call back from this number.';
 export const NOTES = {
   unavailable: status => `Your colleague cannot join right now (${status}). Tell the caller ${CALLBACK}`,
   missed: `Your colleague did not pick up. Tell the caller ${CALLBACK}`,
