@@ -104,10 +104,12 @@ export function httpContext(binding, fetchImpl = fetch) {
   return {deadlineMs: binding.deadlineMs, async run(call, signal, maxChars) {
     const out = await exchange(binding, fetchImpl, {method: 'POST', body: JSON.stringify({call, ...(maxChars && {max_chars: maxChars})})}, signal);
     if (out.call_id !== call.id || !['available', 'no_match', 'unavailable'].includes(out.status)) throw Error('Context result binding mismatch');
-    if (out.status !== 'available') return {status: out.status};
+    // `transfer: false`: nobody can take this call now, so the model is not given transfer_call (told only in words, it offered one anyway)
+    const transfer = out.transfer === false ? {transfer: false} : {};
+    if (out.status !== 'available') return {status: out.status, ...transfer};
     const text = out.context?.text;
     if (typeof text !== 'string' || !text.trim() || text.length > 6000) throw Error('Invalid context result');
-    return {status: 'available', text};
+    return {status: 'available', text, ...transfer};
   }};
 }
 

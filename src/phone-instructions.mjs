@@ -21,13 +21,19 @@ export const instructionsDigest = text => createHash('sha256').update(text).dige
 
 // Configuration time: the shape only. Whether the files exist is checked when a call starts (and by `phone doctor`).
 export function validateInstructionsSource(line) {
-  const {instructions, instructionsFiles: files, instructionsRoot: root} = line;
+  const {instructions, instructionsFiles: files, inboundInstructionsFiles: inbound, instructionsRoot: root} = line;
+  if (inbound !== undefined && files === undefined) throw Error('inboundInstructionsFiles applies to a line with instructionsFiles only');
   if (files === undefined) { if (root !== undefined) throw Error('instructionsRoot applies to instructionsFiles only'); return; }
   if (instructions !== undefined) throw Error('Set instructions or instructionsFiles, not both');
-  if (!Array.isArray(files) || !files.length || files.length > MAX_INSTRUCTIONS_FILES || !files.every(relativePath)) throw Error(`instructionsFiles must list 1..${MAX_INSTRUCTIONS_FILES} relative file paths (no absolute path, .., backslash or empty segment)`);
+  for (const [key, list] of [['instructionsFiles', files], ...(inbound === undefined ? [] : [['inboundInstructionsFiles', inbound]])])
+    if (!Array.isArray(list) || !list.length || list.length > MAX_INSTRUCTIONS_FILES || !list.every(relativePath)) throw Error(`${key} must list 1..${MAX_INSTRUCTIONS_FILES} relative file paths (no absolute path, .., backslash or empty segment)`);
   if (root === undefined) throw Error('instructionsFiles requires instructionsRoot');
   if (!rootPath(root)) throw Error('instructionsRoot must be an absolute directory path other than / (no trailing slash, .., backslash or empty segment)');
 }
+
+// The line as a received call reads it: with `inboundInstructionsFiles`, those files in place of `instructionsFiles`. Answering a
+// phone and placing a call are different jobs: told both, a model answered people who rang with the opening of a call it places.
+export const received = line => line.inboundInstructionsFiles ? {...line, instructionsFiles: line.inboundInstructionsFiles} : line;
 
 // One file, read whole and fresh: {path, text} or {path, reason}. The text never reaches an error or a log.
 async function readOne(root, path, limit) {
@@ -86,6 +92,9 @@ export async function greetingFromFile(line, limit) {
 }
 // For `phone doctor`: whether each file is readable now, and the digest of the text a call would start with.
 export async function inspectInstructions(line, limit) {
-  const {entries, text} = await readAll(line, limit);
-  return {instructionsFiles: entries.map(entry => entry.text !== undefined ? {path: entry.path, ok: true} : {path: entry.path, ok: false, reason: entry.reason}), ...(text !== undefined && {instructionsSha256: instructionsDigest(text)})};
+  const report = async (of, key, digest) => {
+    const {entries, text} = await readAll(of, limit);
+    return {[key]: entries.map(entry => entry.text !== undefined ? {path: entry.path, ok: true} : {path: entry.path, ok: false, reason: entry.reason}), ...(text !== undefined && {[digest]: instructionsDigest(text)})};
+  };
+  return {...await report(line, 'instructionsFiles', 'instructionsSha256'), ...(line.inboundInstructionsFiles && await report(received(line), 'inboundInstructionsFiles', 'inboundInstructionsSha256'))};
 }

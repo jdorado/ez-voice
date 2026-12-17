@@ -11,6 +11,7 @@ import {createServer} from 'node:http';
 import {once} from 'node:events';
 
 const config = {apiKey: 'sk-synthetic123456789', accountSid: 'AC' + '1'.repeat(32), authToken: '2'.repeat(32), number: '+15551230001', origin: 'https://phone.example.com', instructions: 'Synthetic line'};
+const gemini = {provider: 'gemini', model: 'gemini-4-live', voice: 'Kore', apiKey: 'AIza' + 'b'.repeat(35)};
 const streamSid = 'MZ' + '4'.repeat(32), caller = '+15551230002';
 const wait = async fn => {for (let i = 0; i < 200; i++) {if (fn()) return; await new Promise(r => setTimeout(r, 10));} throw Error('Timed out');};
 
@@ -59,7 +60,7 @@ async function answered(t, options) {
   const ws = await stream(heard.server);
   start(ws, id, ticket); media(ws);
   await wait(() => heard.sockets[0]?.events[0]);
-  const session = heard.sockets[0].events[0].session;
+  const session = heard.sockets[0].events[0].session; // the default provider's
   ws.close(); await wait(() => heard.receipts.length === 1);
   return {...heard, session};
 }
@@ -200,6 +201,21 @@ test('the backend is posted the call and its answer is bound to it', async () =>
     [200, {call_id: call.id, status: 'maybe'}], [200, 'not json'], [200, 'x'.repeat(40001)]]) {
     await assert.rejects(backend(status, body).run(call), String(status) + JSON.stringify(body).slice(0, 40));
   }
+});
+
+test('a call the backend says nobody can take gets no transfer tool; any other answer leaves it', async t => {
+  const declared = async answer => {
+    const heard = await listener(t, {run: async () => answer, line: {...gemini, transfer: {claim: async () => ({status: 'none'}), words: async () => ({ok: true})}}});
+    const {id, ticket} = await ring(heard.server), ws = await stream(heard.server);
+    start(ws, id, ticket); await wait(() => heard.sockets[0]?.events[0]?.setup); ws.close();
+    const setup = heard.sockets[0].events[0].setup;
+    assert.equal(/Nobody can come to the phone/.test(setup.systemInstruction.parts[0].text), answer.transfer === false);
+    return heard.sockets[0].events[0].setup.tools[0].functionDeclarations.map(f => f.name);
+  };
+  assert.deepEqual(await declared({status: 'no_match', transfer: false}), ['end_call']);
+  assert.deepEqual(await declared({status: 'available', text: 'Known.'}), ['end_call', 'transfer_call']);
+  const context = httpContext({url: 'http://backend.example/context', token: 'x'.repeat(32), deadlineMs: 500}, async () => Response.json({call_id: 'CA1', status: 'no_match', transfer: false}));
+  assert.deepEqual(await context.run({id: 'CA1'}), {status: 'no_match', transfer: false});
 });
 
 test('the room a call leaves for the caller context is what its line\'s instructions do not take of the session', () => {
