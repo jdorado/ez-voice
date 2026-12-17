@@ -188,6 +188,16 @@ provider's speech-to-text, the model's are its own), at most 100,000 characters 
 whoever reads the receipt (`phone receipt --call-sid CA...`) has the call's words without a second transcription. A provider that reports when the caller starts talking over the model
 (ElevenLabs voice activity, Gemini `interrupted`) makes Voice send Twilio a `clear` so audio queued at Twilio stops.
 
+### A standby for a pipeline that can be down
+
+An `external` line may carry a `standby`: one more set of line settings (provider, model, voice, key, instructions; no `number`), on
+another provider. Before each call the listener asks the pipeline whether it can speak: `GET /available` on the host and port of `url`,
+with the line's key as the bearer token, answered within 2.5 s as `{available: true}` or `{available: false, reason: "quota_low"}`. Only a
+clear yes keeps the call on the line; any other answer, an error or a timeout opens it on the standby, and the next call asks again, so
+the line comes back by itself. A placed call is asked for at the dial and keeps that choice. A call already under way never changes.
+The receipt names the `provider` and `model` the call ran on, the settings' own `label` (an optional short name for either) and, on
+the standby, `standby: {reason}`.
+
 ### Instruction and session limits
 
 The limits belong to the provider's model, not to a persona or to the context a line injects, so each adapter declares its own

@@ -7,6 +7,9 @@
 - The backend's answer to the caller-context question may say `transfer: false`: that call's model gets no `transfer_call`. Told only
   in words that nobody was free, a model offered the transfer anyway.
 - A transfer that fails no longer tells the model the colleague "was pulled into another call", which it repeated to callers.
+- An `external` line may carry a `standby`: the listener asks the pipeline before each call whether it can speak (`GET /available`) and
+  opens the call on the standby's provider when it does not clearly say yes. `label` names a line's settings on the receipt. Seven of
+  Quarre's lines answered in silence for hours when their pipeline's speech quota ran out (2026-12-16).
 
 - A placed call on a Gemini line opens as soon as the callee's hello ends (250 ms of voice, 400 ms of quiet): the model is told
   it placed the call and the line just answered, a person to open the call, a recording or a call gate to handle as its
