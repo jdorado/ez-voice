@@ -428,7 +428,7 @@ export async function servePhone(config, {port = 8080, host = '0.0.0.0', startDr
           else {
             preopened?.bridge.close('unused');
             bridge = new PhoneAudio(ws, {...line, ...(speechToken && {speech: {token: speechToken, url: `${config.origin.replace('https:', 'wss:')}${prefix}/speak/multi-stream-input`}}), ...(thinkToken && {think: {token: thinkToken, url: `${config.origin}${prefix}/think/v1beta/models/${line.model}:streamGenerateContent?alt=sse`}}), instructions, ...(ticket.outbound && ticket.instructions ? {brief: ticket.instructions} : {}), ...(ticket.context ? {callerContext: ticket.context} : {}), streamSid: start.streamSid,
-              greet: !ticket.outbound, ...(ticket.requestId && {requestId: ticket.requestId}), ...(live?.transfer === false ? {} : transferOf(line)), ...(ticket.greeting && (ticket.outbound ? {opener: ticket.greeting} : {greeting: ticket.greeting})), call: ticket.call, information: config.information, advisor: line.advice ? config.advisor : undefined}, finish, {socketFactory, fetch: fetchImpl});
+              greet: !ticket.outbound, ...(ticket.requestId && {requestId: ticket.requestId}), ...(live?.transfer === false ? {transfer: undefined} : transferOf(line)), ...(ticket.greeting && (ticket.outbound ? {opener: ticket.greeting} : {greeting: ticket.greeting})), call: ticket.call, information: config.information, advisor: line.advice ? config.advisor : undefined}, finish, {socketFactory, fetch: fetchImpl});
           }
           actives.set(start.callSid, {bridge, outbound: ticket.outbound});
           if (thinkToken) thinkers.set(thinkToken, bridge);
