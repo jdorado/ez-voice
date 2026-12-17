@@ -64,7 +64,9 @@ test('only a clear yes keeps the line: every other answer is the standby, with i
     const settings = await pick(fetchImpl);
     assert.deepEqual([settings.provider, settings.instructions, settings.number, settings.accountSid, settings.standbyReason], ['gemini', 'Standby line', line, accountSid, reason]);
   }
+  const alive = setInterval(() => {}, 1000); // a running listener; the timeout alone does not keep the process up
   const slow = await ExternalAdapter.available(config.lines[0], {timeoutMs: 30, fetch: (_url, {signal}) => new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)))});
+  clearInterval(alive);
   assert.deepEqual(slow, {available: false, reason: 'unreachable'});
 });
 
