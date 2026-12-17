@@ -23,6 +23,19 @@ export class ExternalAdapter {
 
   constructor(config) { this.config = config; }
 
+  // Whether the pipeline can speak a call now (its own providers' keys, credit and service), asked before each call on a line with a
+  // `standby`: GET /available beside the socket, with the line's key, answers {available, reason?}. No clear yes is a no.
+  static async available(config, {fetch: fetchImpl = fetch, timeoutMs = 2500} = {}) {
+    const url = new URL('/available', config.url.replace(/^ws/, 'http'));
+    try {
+      const response = await fetchImpl(url, {headers: {Authorization: `Bearer ${config.apiKey}`}, redirect: 'error', signal: AbortSignal.timeout(timeoutMs)});
+      if (response.status !== 200) return {available: false, reason: `HTTP_${response.status}`};
+      const answer = await response.json();
+      if (answer?.available === true) return {available: true};
+      return {available: false, reason: typeof answer?.reason === 'string' && /^[a-z0-9_]{1,64}$/.test(answer.reason) ? answer.reason : 'unavailable'};
+    } catch { return {available: false, reason: 'unreachable'}; }
+  }
+
   connection() {
     return {url: this.config.url, headers: {Authorization: `Bearer ${this.config.apiKey}`}};
   }

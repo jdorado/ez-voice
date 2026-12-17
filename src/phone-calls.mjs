@@ -95,7 +95,8 @@ export class PhoneCalls {
     if (!options || Object.keys(options).some(key=>!['to','from','requestId','instructions'].includes(key)) || !phone(options.to) || !requestId(options.requestId) || this.numbers().includes(options.to)) throw Error('Supply a destination other than the configured numbers and a stable request ID');
     if (!this.numbers().includes(from)) throw Error('--from must be one of the configured lines');
     const line = (this.config.lines ?? [this.config]).find(l => l.number === from);
-    const limits = limitsFor(line?.provider);
+    const ways = [line, ...(line?.standby ? [line.standby] : [])]; // the call must fit whichever of them it runs on
+    const limits = {instructions: Math.min(...ways.map(w => limitsFor(w?.provider).instructions))};
     if (!brief(options.instructions, limits.instructions)) throw Error(`Call instructions must contain 1..${limits.instructions} characters`);
     const prior = this.row(options.requestId);
     if (prior) {
@@ -104,8 +105,11 @@ export class PhoneCalls {
     }
     // A line that reads its instructions from files reads them now, so a missing file stops the call before it is dialed
     // (the answered call reads them again, at its start).
-    if (withBrief((line?.instructionsFiles ? await instructionsFromFiles(line, limits.instructions) : line?.instructions) ?? '', options.instructions).length > limits.session)
-      throw Error(`The line's instructions and this brief together exceed ${limits.session} characters; shorten the brief`);
+    for (const way of ways) {
+      const own = limitsFor(way?.provider);
+      if (withBrief((way?.instructionsFiles ? await instructionsFromFiles(way, own.instructions) : way?.instructions) ?? '', options.instructions).length > own.session)
+        throw Error(`The line's instructions and this brief together exceed ${own.session} characters; shorten the brief`);
+    }
     this.db.exec('BEGIN IMMEDIATE');
     let existing;
     try {
