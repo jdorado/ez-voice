@@ -12,6 +12,10 @@ export const LAST_CALL = 'last-call.json';
 // `transferred`: the call was handed to a person (src/phone-transfer.mjs); it outranks Twilio's later `completed` for the same call.
 const terminal = new Set(['completed','busy','failed','no-answer','canceled','rejected','transferred']);
 const statuses = new Set(['queued','initiated','ringing','in-progress',...terminal]);
+// A request whose creation Twilio never confirmed is matched to the call Twilio created for it, if any: same line, same recipient,
+// created around the request (its POST is abandoned after 12 s; the margins are for the two clocks). It is looked up once that POST is over.
+const CREATING_MS = 30_000, CREATED_BEFORE_MS = 30_000, CREATED_AFTER_MS = 60_000;
+const SETTLE_EVERY_MS = 60_000;
 const requestId = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/.test(value);
 // A per-call brief is added to the configured instructions (the line's identity and conduct) for that
 // outbound call only; where the two differ, the brief wins. A line's instruction files, joined, are held to the same limit.
@@ -81,7 +85,26 @@ export class PhoneCalls {
   }
   async status(id) {
     const row=this.row(id);this.receipt(row);
-    return this.recorded(row.call_sid ? this.observe(row,await this.provider.getCall(row.call_sid)) : this.receipt(row));
+    if (!row.call_sid) return this.recorded(terminal.has(row.status) ? this.receipt(row) : await this.settle(row));
+    return this.recorded(this.observe(row,await this.provider.getCall(row.call_sid)));
+  }
+  // The longest a call can last from its creation: the ring and the time limit createCall gives Twilio, and a minute's margin.
+  longestMs() { return (45 + (this.config.maxCallSeconds ?? 180) + 15 + 60) * 1000; }
+  // An unconfirmed creation: take the call Twilio has for it, or, once any such call would be over and Twilio has none, record that no
+  // call was created (`rejected`). It only reads Twilio: never a dial.
+  async settle(row) {
+    const at = Date.parse(row.at), age = Date.now() - at;
+    if (age < CREATING_MS) return this.receipt(row);
+    const calls = await this.provider.listCalls({to: row.recipient, from: this.from(row), since: at - CREATED_BEFORE_MS});
+    const current = this.row(row.id);
+    if (current.call_sid) return this.receipt(current); // its callback arrived meanwhile
+    const off = call => Math.abs(Date.parse(call.date_created) - at);
+    const [match] = calls.filter(call => call.account_sid===this.config.accountSid && call.from===this.from(row) && call.to===row.recipient && call.direction==='outbound-api'
+      && Date.parse(call.date_created) >= at - CREATED_BEFORE_MS && Date.parse(call.date_created) <= at + CREATED_AFTER_MS
+      && !this.db.prepare('SELECT 1 FROM requests WHERE call_sid=?').get(call.sid)).sort((a, b) => off(a) - off(b));
+    if (match) return this.observe(row, match);
+    if (age > this.longestMs()) this.db.prepare("UPDATE requests SET status='rejected' WHERE id=?").run(row.id);
+    return this.receipt(this.row(row.id));
   }
   // Every pending call is tried, and the failures are reported together: one unreadable call never blocks the others.
   async each(rows, act) {
@@ -89,7 +112,16 @@ export class PhoneCalls {
     for (const row of rows) { try { await act(row); } catch (error) { failed.push(`${row.id}: ${error.message}`); } }
     if (failed.length) throw Error(`Phone calls could not be settled (${failed.length}): ${failed.join('; ')}`);
   }
-  async recover() { await this.each(this.pendingAll().filter(row => row.call_sid), row => this.status(row.id)); }
+  async recover() { await this.each(this.pendingAll(), row => this.status(row.id)); }
+  // While the service runs, pending requests are read again every minute, so neither an unconfirmed creation nor a lost final callback
+  // holds the line (its capacity, its drain) for longer than the call itself.
+  keepSettled(everyMs = SETTLE_EVERY_MS) {
+    this.settling = setTimeout(async () => {
+      await this.recover().catch(error => console.error(error.message));
+      if (this.settling) this.keepSettled(everyMs);
+    }, everyMs);
+    this.settling.unref();
+  }
   async call(options, isBusy) {
     const from = options?.from ?? this.config.number;
     if (!options || Object.keys(options).some(key=>!['to','from','requestId','instructions'].includes(key)) || !phone(options.to) || !requestId(options.requestId) || this.numbers().includes(options.to)) throw Error('Supply a destination other than the configured numbers and a stable request ID');
@@ -150,7 +182,7 @@ export class PhoneCalls {
     return ended;
   }
   async stop() { await this.each(this.pendingAll(), row => this.hangup(row.id)); }
-  close() { this.db.close(); }
+  close() { clearTimeout(this.settling); this.settling = null; this.db.close(); }
 }
 
 export async function servePhoneControl(directory, handle) {

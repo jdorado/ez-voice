@@ -545,6 +545,7 @@ export async function phoneCommand(state, args, {stdin = process.stdin} = {}) {
         if (web.transfers?.row(options.requestId)) { if (action==='call-status') return web.transfers.status(options.requestId); throw Error(action==='call'?'Request ID was already used for phone connect':'hangup applies to phone call requests'); }
         return action==='call'?calls.call(options,web.busy):action==='call-status'?calls.status(options.requestId):calls.hangup(options.requestId);
       });
+      calls.keepSettled();
     } catch (error) { await web?.close();calls.close();throw error; }
     console.log(JSON.stringify({web: {url: config.origin, provider: config.provider, model: config.model, lines: linesOf(config).map(l => l.number), limits: `${config.maxCalls} inbound or outbound call(s) at a time across its lines; maxCallSeconds each (default 3 minutes), ended early after idleSeconds of silence; available until stopped; every call recorded at Twilio`, nativeTools: false}}));
     let stopping;
