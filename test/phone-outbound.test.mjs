@@ -177,7 +177,7 @@ test('the service settles pending requests by itself, an unconfirmed creation an
   provider.value.status='completed';
   const {findCall}=provider;provider.findCall=async()=>{throw Error('synthetic Twilio outage');};
   const errors=t.mock.method(console,'error',()=>{});
-  await calls.keepSettled(5); // resolves: the service goes on to answer calls
+  await calls.keepSettled(5);
   assert.equal(errors.mock.callCount(),1);assert.equal(calls.pendingCount(),1,'one unreadable request does not hold the other');
   provider.findCall=findCall;
   await wait(()=>calls.pendingCount()===0);
@@ -192,7 +192,7 @@ test('the call of a request is the one whose creation named its answer URL, what
   const twilio=pages=>new PhoneNumber(config,async(url,options)=>{
     const path=url.replace('https://api.twilio.com'+root,'');urls.push([options.method,path]);
     const n=/^\/Calls\/CA(\d)\d+\/Events/.exec(path)?.[1];
-    return new Response(JSON.stringify(n?{events:[{request:{url:'https://api.twilio.com'+root+'/Calls.json',parameters:{url:logs[n]}}}]}:pages[/Page=(\d)/.exec(path)?.[1]??0]));
+    return new Response(JSON.stringify(n?{events:logs[n]?[{request:{method:'POST',url:'https://api.twilio.com'+root+'/Calls.json',parameters:{url:logs[n]}}}]:[]}:pages[/Page=(\d)/.exec(path)?.[1]??0]));
   });
   const next=n=>({next_page_uri:`${root}/Calls.json?Page=${n}`}),query={to,from:config.number,requestId:id,since:at-30000,until:at+60000};
   const others=[call(6,300),call(4,5),call(5,3),call(7,2,'outbound-dial')]; // a later call, another request's, the other listener's, a dialed leg
@@ -202,6 +202,8 @@ test('the call of a request is the one whose creation named its answer URL, what
   urls.length=0;
   assert.equal(await twilio([{calls:[...others,call(3,-3600)],...next(1)}]).findCall(query),undefined);
   assert.equal(urls.some(([,path])=>path.includes('Page=1')),false,'nothing older than the request is read');
+  await assert.rejects(()=>twilio([{calls:[call(8,2),call(4,5)]}]).findCall(query),/no log yet/,'a call Twilio has not logged yet proves nothing');
+  assert.equal((await twilio([{calls:[call(8,2),call(3,1)]}]).findCall(query)).sid,callSid);
   await assert.rejects(()=>twilio([{calls:[],next_page_uri:'/elsewhere'}]).findCall(query),/Unexpected/);
 });
 

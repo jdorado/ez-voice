@@ -35,9 +35,10 @@ export class PhoneNumber {
   // The call Twilio created for this request, or undefined: among the calls from `from` to `to` created between `since` and `until` (ms),
   // the one whose creation, in Twilio's own log of the call, names the request's answer URL. Two calls of the same line to the same
   // person at the same moment (another request, the other listener, the operator's dialer) are told apart by it and nothing else.
+  // Twilio may take 15 minutes after a call's end to have its log: a call without its creation there is unread, and that throws.
   async findCall({to, from, requestId, since, until}) {
     const prefix = `/2010-04-01/Accounts/${this.config.accountSid}`, url = this.answerUrl(requestId);
-    let path = '/Calls.json?' + new URLSearchParams({To: to, From: from, PageSize: '20'}); // newest first
+    let path = '/Calls.json?' + new URLSearchParams({To: to, From: from, PageSize: '20'}), unread; // newest first
     while (path) {
       const page = await this.request(path);
       if (!Array.isArray(page.calls)) throw Error('Twilio call list has no calls');
@@ -46,12 +47,15 @@ export class PhoneNumber {
         if (Date.parse(call.date_created) > until || call.direction !== 'outbound-api' || !sid(call.sid, 'CA')) continue;
         const log = await this.request(`/Calls/${call.sid}/Events.json?PageSize=20`);
         if (!Array.isArray(log.events)) throw Error('Twilio call has no event log');
-        if (log.events.some(event => event.request?.parameters?.url === url)) return call;
+        const creation = log.events.find(event => event.request?.method === 'POST' && event.request.url?.endsWith(prefix + '/Calls.json'));
+        if (creation?.request.parameters?.url === url) return call;
+        if (!creation) unread = call.sid;
       }
       const next = recent.length === page.calls.length && page.next_page_uri;
       if (next && !next.startsWith(prefix + '/Calls.json?')) throw Error('Unexpected Twilio call list page');
       path = next ? next.slice(prefix.length) : null;
     }
+    if (unread) throw Error(`Twilio has no log yet of a call that may be this request's (${unread})`);
   }
   async startRecording(callSid) {
     if (!sid(callSid, 'CA')) throw Error('Invalid Call SID');

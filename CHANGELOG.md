@@ -5,8 +5,8 @@
 - An outbound request whose creation Twilio never confirmed settles by itself: the service finds the call Twilio created for it (by the
   request's own answer URL in Twilio's log of the call), or records `rejected` once the longest possible call would be over and Twilio has none. It stayed `uncertain`
   for good, took one of `maxCalls` and kept the listener from ever being idle (Quarre, 2026-12-17 to 12-21). Pending calls are read
-  again every minute while the service runs, so a lost final callback no longer holds the line either, and a Twilio that cannot be read at
-  start no longer keeps the service from answering. Nothing is ever redialed.
+  again every minute while the service runs, so a lost final callback no longer holds the line either, and a Twilio that is slow or cannot
+  be read at start no longer keeps the service from answering. Nothing is ever redialed.
 - A line may name `inboundInstructionsFiles`: the files a call it receives starts with, in place of `instructionsFiles`. One set for
   both jobs made a line answer people who rang with its sales opening (Quarre, 2026-12-16). Without it nothing changes.
 - The backend's answer to the caller-context question may say `transfer: false`: that call's model gets no `transfer_call`. Told only
