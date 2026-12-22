@@ -526,7 +526,7 @@ export async function phoneCommand(state, args, {stdin = process.stdin} = {}) {
     const provider=new PhoneNumber(config),calls=new PhoneCalls(directory,config,provider);let web,control;
     try {
       Object.assign(config, await phonePlugins(config.toolBinding, config.adviceBinding, config.contextBinding, config.transferBinding));
-      await calls.recover();
+      calls.keepSettled(); // not awaited: a slow Twilio never delays the first answer
       const admission=await read(join(directory,'admission.json')).catch(error=>{if(error.code==='ENOENT')return {draining:false};throw error;});
       if (typeof admission.draining!=='boolean') throw Error('Invalid saved phone admission state');
       web=await servePhone(config, {calls,provider,startDrained:admission.draining,record: async value => {

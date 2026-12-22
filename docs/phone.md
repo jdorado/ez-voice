@@ -303,8 +303,11 @@ line rang in the call.
 Use one stable request ID per intended call. Repeating it returns the original
 attempt and never dials again, including after a service restart. Reusing it with
 a different destination fails. Creation is durably recorded before the provider
-request; an ambiguous network failure remains uncertain, with no automatic retry.
-Inspect that request and Twilio before attempting another call. Status reads the
+request; an ambiguous network failure is `uncertain`, with no automatic retry. The service
+settles it by reading Twilio, never by dialing: every minute, at start and on `call-status`, it looks for the call from that line to
+that recipient whose creation, in Twilio's log of the call, names this request's answer URL. That call becomes the request's; when there is none once the longest possible call would be over
+(`maxCallSeconds` and two minutes), the request is `rejected`: no call was created. Until then, do not attempt another call.
+The same minute's read ends a call whose final callback was lost. Status reads the
 provider when the Call SID is known. Hangup cancels a ringing call or ends an
 answered call. Completion at Twilio alone does not prove a person answered;
 voicemail may answer too. The private audio receipt must match the Call SID.
@@ -439,7 +442,7 @@ after that listener's tickets, audio/receipt work and pending outbound attempt c
 `phone resume` reopens admission. The barrier is saved privately before acknowledgment,
 so a supervisor restart cannot reopen a drained listener. These operations use the private control socket.
 Switch new inbound calls to a verified replacement before draining the old listener;
-stop it only once idle. An uncertain outbound attempt keeps it non-idle until reconciled.
+stop it only once idle. An uncertain outbound attempt keeps it non-idle until it is settled (above).
 SIGTERM itself still terminates calls: it is not a drain operation.
 
 Keep each listener's private volume across replacement, including its request journal.

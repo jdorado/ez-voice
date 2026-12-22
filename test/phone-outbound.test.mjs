@@ -125,6 +125,88 @@ test('the call CLI reads a brief only from stdin',()=>{
   assert.throws(()=>callOptions('call-status',['--request-id',id,'--instructions','-']),/Use phone call/);
 });
 
+// A request Twilio never confirmed, `seconds` old, as after a timeout or a 5xx.
+async function unconfirmed(t,seconds){
+  const f=await fixture(t);
+  f.provider.createCall=async()=>{f.provider.creates++;throw Error('synthetic timeout');};
+  f.provider.lookups=[];f.provider.findCall=async query=>{f.provider.lookups.push(query);return f.provider.found;};
+  await assert.rejects(()=>f.calls.call({requestId:id,to},()=>false),/unconfirmed/);
+  f.age=old=>f.calls.db.prepare('UPDATE requests SET at=? WHERE id=?').run(new Date(Date.now()-old*1000).toISOString(),id);
+  f.age(seconds);
+  return f;
+}
+
+test('an unconfirmed creation with no call at Twilio frees the line once the longest call would be over, and never redials',async t=>{
+  const {calls,provider,age}=await unconfirmed(t,280); // 180 s call: 45 + 180 + 15 + 60 = 300 s
+  await calls.recover();
+  assert.equal(calls.pendingCount(),1,'a call could still be up');
+  age(301);
+  const {findCall}=provider;provider.findCall=async()=>{throw Error('synthetic Twilio outage');};
+  await assert.rejects(()=>calls.recover(),/outage/);
+  assert.equal(calls.pendingCount(),1,'an unread Twilio proves nothing');
+  provider.findCall=findCall;
+  await calls.recover();
+  assert.equal(calls.pendingCount(),0);
+  assert.equal((await calls.status(id)).status,'rejected');
+  assert.deepEqual([(await calls.call({requestId:id,to},()=>false)).created,provider.creates],[false,1]);
+});
+
+test('an unconfirmed creation takes the call Twilio did create and follows it to its end',async t=>{
+  const {calls,provider}=await unconfirmed(t,40);
+  assert.equal((await calls.status(id)).status,'uncertain');
+  provider.value.status='ringing';provider.found={...provider.value};
+  const found=await calls.status(id);
+  assert.deepEqual([found.callSid,found.status],[callSid,'ringing']);
+  assert.deepEqual([provider.lookups[0].to,provider.lookups[0].from,provider.lookups[0].requestId],[to,config.number,id]);
+  provider.value.status='completed';await calls.recover();
+  assert.deepEqual([calls.pendingCount(),provider.creates],[0,1]);
+});
+
+test('a creation still in flight is not looked up, and its callback wins over a lookup under way',async t=>{
+  const {calls,provider,age}=await unconfirmed(t,5);
+  assert.equal((await calls.status(id)).status,'uncertain');assert.equal(provider.lookups.length,0);
+  age(400);
+  provider.findCall=async()=>{assert(calls.accept(id,params('completed'),true));};
+  const settled=await calls.status(id);
+  assert.deepEqual([settled.callSid,settled.status],[callSid,'completed']);
+});
+
+test('the service settles pending requests by itself, an unconfirmed creation and a lost final callback alike, and starts through a Twilio outage',async t=>{
+  const {calls,provider}=await unconfirmed(t,400);
+  calls.db.prepare("INSERT INTO requests(id,recipient,call_sid,status,at,sender) VALUES('lost-callback',?,?,'in-progress',?,?)").run(to,callSid,new Date().toISOString(),config.number);
+  provider.value.status='completed';
+  const {findCall}=provider;provider.findCall=async()=>{throw Error('synthetic Twilio outage');};
+  const errors=t.mock.method(console,'error',()=>{});
+  await calls.keepSettled(5);
+  assert.equal(errors.mock.callCount(),1);assert.equal(calls.pendingCount(),1,'one unreadable request does not hold the other');
+  provider.findCall=findCall;
+  await wait(()=>calls.pendingCount()===0);
+  assert.equal(provider.creates,1);
+});
+
+test('the call of a request is the one whose creation named its answer URL, whatever else rang that person then',async()=>{
+  const root=`/2010-04-01/Accounts/${config.accountSid}`,at=Date.parse('2025-12-15T12:00:00Z'),urls=[];
+  const call=(n,seconds,direction='outbound-api')=>({sid:'CA'+String(n).repeat(32),direction,date_created:new Date(at+seconds*1000).toUTCString()});
+  const own=config.origin+'/incoming?outbound='+id;
+  const logs={3:own,4:config.origin+'/incoming?outbound=another',5:config.origin+'/voice-b/incoming?outbound='+id,6:own,7:own};
+  const twilio=pages=>new PhoneNumber(config,async(url,options)=>{
+    const path=url.replace('https://api.twilio.com'+root,'');urls.push([options.method,path]);
+    const n=/^\/Calls\/CA(\d)\d+\/Events/.exec(path)?.[1];
+    return new Response(JSON.stringify(n?{events:logs[n]?[{request:{method:'POST',url:'https://api.twilio.com'+root+'/Calls.json',parameters:{url:logs[n]}}}]:[]}:pages[/Page=(\d)/.exec(path)?.[1]??0]));
+  });
+  const next=n=>({next_page_uri:`${root}/Calls.json?Page=${n}`}),query={to,from:config.number,requestId:id,since:at-30000,until:at+60000};
+  const others=[call(6,300),call(4,5),call(5,3),call(7,2,'outbound-dial')]; // a later call, another request's, the other listener's, a dialed leg
+  assert.equal((await twilio([{calls:others,...next(1)},{calls:[call(3,1)],...next(2)}]).findCall(query)).sid,callSid);
+  assert.deepEqual(urls,[['GET','/Calls.json?To=%2B15551230002&From=%2B15551230001&PageSize=20'],['GET',`/Calls/CA${'4'.repeat(32)}/Events.json?PageSize=20`],
+    ['GET',`/Calls/CA${'5'.repeat(32)}/Events.json?PageSize=20`],['GET','/Calls.json?Page=1'],['GET',`/Calls/CA${'3'.repeat(32)}/Events.json?PageSize=20`]]);
+  urls.length=0;
+  assert.equal(await twilio([{calls:[...others,call(3,-3600)],...next(1)}]).findCall(query),undefined);
+  assert.equal(urls.some(([,path])=>path.includes('Page=1')),false,'nothing older than the request is read');
+  await assert.rejects(()=>twilio([{calls:[call(8,2),call(4,5)]}]).findCall(query),/no log yet/,'a call Twilio has not logged yet proves nothing');
+  assert.equal((await twilio([{calls:[call(8,2),call(3,1)]}]).findCall(query)).sid,callSid);
+  await assert.rejects(()=>twilio([{calls:[],next_page_uri:'/elsewhere'}]).findCall(query),/Unexpected/);
+});
+
 test('uncertain creation survives restart and cannot redial under the same or another request ID',async t=>{
   const {directory,provider,calls}=await fixture(t);
   provider.createCall=async()=>{provider.creates++;throw Error('synthetic network loss');};
