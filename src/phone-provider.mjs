@@ -22,8 +22,9 @@ export class PhoneNumber {
     if (!row || !sid(row.sid, 'PN') || row.capabilities?.voice !== true) throw Error('Configured number is not voice-capable in this Twilio account');
     return {numberSid: row.sid, number: row.phone_number, route: routeFields(row)};
   }
+  answerUrl(requestId) { return this.config.origin + (this.config.pathPrefix || '') + '/incoming?' + new URLSearchParams({outbound: requestId}); }
   async createCall(to, requestId, from = this.config.number) {
-    const url = this.config.origin + (this.config.pathPrefix || '') + '/incoming?' + new URLSearchParams({outbound: requestId});
+    const url = this.answerUrl(requestId);
     return this.request('/Calls.json', {To: to, From: from, Url: url, Method: 'POST',
       StatusCallback: url + '&status=1', StatusCallbackMethod: 'POST', Timeout: '45', TimeLimit: String((this.config.maxCallSeconds ?? 180) + 15), Record: 'false'});
   }
@@ -31,20 +32,26 @@ export class PhoneNumber {
     if (!sid(callSid, 'CA')) throw Error('Invalid Call SID');
     return this.request(`/Calls/${callSid}.json`);
   }
-  // The calls Twilio has from `from` to `to` created at or after `since` (ms), newest first as it lists them.
-  async listCalls({to, from, since}) {
-    const prefix = `/2010-04-01/Accounts/${this.config.accountSid}`, found = [];
-    let path = '/Calls.json?' + new URLSearchParams({To: to, From: from, PageSize: '20'});
+  // The call Twilio created for this request, or undefined: among the calls from `from` to `to` created between `since` and `until` (ms),
+  // the one whose creation, in Twilio's own log of the call, names the request's answer URL. Two calls of the same line to the same
+  // person at the same moment (another request, the other listener, the operator's dialer) are told apart by it and nothing else.
+  async findCall({to, from, requestId, since, until}) {
+    const prefix = `/2010-04-01/Accounts/${this.config.accountSid}`, url = this.answerUrl(requestId);
+    let path = '/Calls.json?' + new URLSearchParams({To: to, From: from, PageSize: '20'}); // newest first
     while (path) {
       const page = await this.request(path);
       if (!Array.isArray(page.calls)) throw Error('Twilio call list has no calls');
       const recent = page.calls.filter(call => Date.parse(call.date_created) >= since);
-      found.push(...recent);
+      for (const call of recent) {
+        if (Date.parse(call.date_created) > until || call.direction !== 'outbound-api' || !sid(call.sid, 'CA')) continue;
+        const log = await this.request(`/Calls/${call.sid}/Events.json?PageSize=20`);
+        if (!Array.isArray(log.events)) throw Error('Twilio call has no event log');
+        if (log.events.some(event => event.request?.parameters?.url === url)) return call;
+      }
       const next = recent.length === page.calls.length && page.next_page_uri;
       if (next && !next.startsWith(prefix + '/Calls.json?')) throw Error('Unexpected Twilio call list page');
       path = next ? next.slice(prefix.length) : null;
     }
-    return found;
   }
   async startRecording(callSid) {
     if (!sid(callSid, 'CA')) throw Error('Invalid Call SID');

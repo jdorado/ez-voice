@@ -304,8 +304,8 @@ Use one stable request ID per intended call. Repeating it returns the original
 attempt and never dials again, including after a service restart. Reusing it with
 a different destination fails. Creation is durably recorded before the provider
 request; an ambiguous network failure is `uncertain`, with no automatic retry. The service
-settles it by reading Twilio, never by dialing: every minute, at start and on `call-status`, it looks for the call by line,
-recipient and creation time. A match becomes the request's call; when there is none once the longest possible call would be over
+settles it by reading Twilio, never by dialing: every minute, at start and on `call-status`, it looks for the call from that line to
+that recipient whose creation, in Twilio's log of the call, names this request's answer URL. That call becomes the request's; when there is none once the longest possible call would be over
 (`maxCallSeconds` and two minutes), the request is `rejected`: no call was created. Until then, do not attempt another call.
 The same minute's read ends a call whose final callback was lost. Status reads the
 provider when the Call SID is known. Hangup cancels a ringing call or ends an
