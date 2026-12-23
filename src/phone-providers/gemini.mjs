@@ -29,8 +29,9 @@ export class GeminiAdapter {
   // Gemini Live takes a 128K-token context; the old 13,500 / 16,000 cap came from OpenAI GPT-Live and broke live lines when conduct.md grew.
   static limits = {instructions: 100000, session: 120000};
   static label = 'Gemini';
-  // gemini-4-live (2026-12-02) runs at its default MINIMAL thinking, the only level that keeps BLOCKING tools and turnComplete.
-  static models = ['gemini-3.8-live', 'gemini-3.8-live-extended-thinking', 'gemini-4-live'];
+  // gemini-4-live (2026-12-02) and gemini-live-1 (2026-12-16) run at their default MINIMAL thinking, the only level that keeps BLOCKING
+  // tools and turnComplete.
+  static models = ['gemini-3.8-live', 'gemini-3.8-live-extended-thinking', 'gemini-4-live', 'gemini-live-1'];
   static defaultModel = 'gemini-3.8-live';
   static defaultVoice = 'Kore';
   // Google issues two key shapes: the classic AIza... and the newer AQ.... (the one Quarre's production key has).

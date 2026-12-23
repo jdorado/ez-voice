@@ -87,6 +87,7 @@ test('provider, model, voice and key shape are validated per provider', () => {
   assert.equal(validatePhoneConfig({...base, apiKey: keys.elevenlabs, provider: 'elevenlabs', model: 'eleven_realtime_v1_max', voice: 'vOZtmBu4RanHWgj2KUOY'}).model, 'eleven_realtime_v1_max');
   assert.equal(validatePhoneConfig({...base, apiKey: keys.gemini, provider: 'gemini', model: 'gemini-3.8-live-extended-thinking'}).model, 'gemini-3.8-live-extended-thinking');
   assert.equal(validatePhoneConfig({...base, apiKey: keys.gemini, provider: 'gemini', model: 'gemini-4-live'}).model, 'gemini-4-live');
+  assert.equal(validatePhoneConfig({...base, apiKey: keys.gemini, provider: 'gemini', model: 'gemini-live-1'}).model, 'gemini-live-1');
   for (const [provider, apiKey] of [['openai', keys.gemini], ['elevenlabs', keys.openai], ['gemini', keys.elevenlabs]])
     assert.throws(() => validatePhoneConfig({...base, provider, apiKey}), error => /Supply the .* key/.test(error.message) && !error.message.includes(apiKey));
   assert.equal(validatePhoneConfig({...base, apiKey: keys.elevenlabs, provider: 'elevenlabs', voice: '21m00Tcm4TlvDq8ikWAM'}).voice, '21m00Tcm4TlvDq8ikWAM');
@@ -289,6 +290,38 @@ test('elevenlabs: a reply that speaks a tool name loses the rest of its audio bu
     c.socket().receive({type: 'response.output_item.done', item: {type: 'function_call', call_id: 'call_1', name: 'end_call', arguments: '{}'}});
     assert.deepEqual(c.audio.stats.tools, ['end_call']);
   } finally { c.audio.close('test'); c.socket().close(); await c.audio.done; }
+});
+
+test('gemini: a greeting that ends as text without a sound is asked for once more, and never once the model or the caller was heard', async () => {
+  const start = async () => {
+    const c = await call('gemini', {model: 'gemini-live-1', idleSeconds: 0, greet: true});
+    await wait(() => c.socket()?.events.length); c.socket().receive({setupComplete: {}}); await wait(() => c.ready() === 1);
+    return {...c, greetings: () => c.socket().events.filter(e => e.clientContent).length, silentTurn: () => {
+      c.socket().receive({serverContent: {outputTranscription: {text: 'Kwah-ree, hello.'}}}); c.socket().receive({serverContent: {turnComplete: true}}); }};
+  };
+  const end = async c => { c.audio.close('test'); c.socket().close(); await c.audio.done; };
+  const sound = {serverContent: {modelTurn: {parts: [{inlineData: {mimeType: 'audio/pcm;rate=24000', data: pcmBytes(tone(300, 24000, 200)).toString('base64')}}]}}};
+  const silent = await start();
+  try {
+    assert.equal(silent.greetings(), 1); silent.silentTurn();
+    assert.equal(silent.greetings(), 2); assert.equal(silent.audio.stats.greetedAgain, true);
+    silent.silentTurn(); assert.equal(silent.greetings(), 2, 'asked again once only');
+  } finally { await end(silent); }
+  const wordless = await start();
+  try {
+    wordless.socket().receive({serverContent: {turnComplete: true}});
+    assert.equal(wordless.greetings(), 1, 'a turn of tool calls alone is no silent greeting');
+  } finally { await end(wordless); }
+  const heard = await start();
+  try {
+    heard.socket().receive(sound); heard.silentTurn();
+    assert.equal(heard.greetings(), 1); assert.equal(heard.audio.stats.greetedAgain, undefined);
+  } finally { await end(heard); }
+  const spoke = await start();
+  try {
+    spoke.socket().receive({serverContent: {inputTranscription: {text: 'Hello?'}}}); spoke.silentTurn();
+    assert.equal(spoke.greetings(), 1, 'the caller spoke: their words bring the answer');
+  } finally { await end(spoke); }
 });
 
 test('press_key: declared only on a keypad line, played as touch tones on the line, and nothing is asked of the model after it', async () => {

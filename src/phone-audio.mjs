@@ -392,6 +392,15 @@ export class PhoneAudio {
     this.greeted = true; this.stats.greetingMs = Date.now() - this.startedAt;
     for (const message of messages) this.send(message);
   }
+  // The model ended its greeting in words without a sound: asked once more, as nothing else would. After a tool call, Gemini Live 1 now and then
+  // sends the greeting as text alone (1 of 40 lab calls, 2 of 190 probes that looked the caller up first, 2026-12-23), and the caller,
+  // who has not spoken, heard a dead line. Once the caller has spoken, their words or the nudge bring the answer; a turn of tool calls alone has no words.
+  greetUnheard() {
+    if (!this.modelWords || !this.greeted || this.greetedAgain || this.modelSoundAt !== undefined || this.voiceAt !== undefined || this.stats.inputTranscriptEvents
+        || this.pendingTools.size || this.endingAt || !this.usable) return;
+    this.greetedAgain = this.stats.greetedAgain = true;
+    for (const message of this.adapter.greet({bounded: true, placed: Boolean(this.greetSilent)})) this.send(message);
+  }
   event(event) { this.trace(event, 'in'); for (const item of this.adapter.parse(event)) this.handle(item); }
   // A compact timeline of the turn-taking events on the receipt (`turns`, at most 400): when replies start and end and how, whether
   // their audio was played or dropped, and the cancels and commits the bridge sent. A reply that never reaches the phone shows here.
@@ -468,7 +477,7 @@ export class PhoneAudio {
           }
           if (item.start) { this.cancelTools(true); this.turn++; }
           this.callerSpeaking = true; this.stats.inputTranscriptEvents++; this.stopRing('caller');
-        } else { this.callerSpeaking = false; if (this.handover?.heard && String(item.text ?? item.delta ?? '').trim()) this.handover.spoke = true; this.muteToolSpeech(item); }
+        } else { this.callerSpeaking = false; this.modelWords ||= Boolean(String(item.text ?? item.delta ?? '').trim()); if (this.handover?.heard && String(item.text ?? item.delta ?? '').trim()) this.handover.spoke = true; this.muteToolSpeech(item); }
         this.activeAt = Date.now();
         if (item.who === 'caller' && (this.endOnMailbox(item.text) || this.endOnFirstTurnMailbox(item.text))) break;
         if (this.advice) this.coach(item);
@@ -481,6 +490,7 @@ export class PhoneAudio {
         if (this.handover && item.text === this.handover.text) this.handover.heard = true;
         break;
       case 'audio_done':
+        this.greetUnheard();
         // the reply to the handover note has been sent: once Twilio has played it, the caller is moved
         if (this.handover?.spoke && !this.handover.marked) {
           this.handover.marked = true;
