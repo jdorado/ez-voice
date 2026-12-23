@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- New provider `gemini-duplex`: Gemini Live Duplex 1 (`gemini-live-duplex-1`, preview), full duplex speech to speech on Google's Live
+  Interactions socket. No live transfer, voicemail screen or side coach on it: it takes no text during a call.
+- A provider that streams silence no longer keeps an early burst queued at Twilio for the whole call: silence is dropped while more than
+  160 ms waits (Duplex lab calls, 2026-12-23: a steady 2.0 s reply gap on some calls became 1.1 s).
 - An outbound request whose creation Twilio never confirmed settles by itself: the service finds the call Twilio created for it (by the
   request's own answer URL in Twilio's log of the call), or records `rejected` once the longest possible call would be over and Twilio has none. It stayed `uncertain`
   for good, took one of `maxCalls` and kept the listener from ever being idle (Quarre, 2026-12-17 to 12-21). Pending calls are read

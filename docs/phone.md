@@ -149,6 +149,7 @@ checked against its key shape. `model` must be one the adapter lists; the defaul
 | `openai` | `gpt-live-1` | `marin` | mu-law 8 kHz both ways | Responses backend (`toolModel`, `toolEffort`), see Tools | `session.close` / `session.closed`, with final usage |
 | `elevenlabs` | `eleven_realtime_v1_mini` or `eleven_realtime_v1_max` | `brian`, or an ElevenLabs voice id | mu-law 8 kHz both ways | native function calls on `eleven_realtime_v1_max` only | socket close; no usage |
 | `gemini` | `gemini-3.8-live`, `gemini-3.8-live-extended-thinking` (`thinking` low, medium or high, default low) or `gemini-4-live` (minimal thinking) | `Kore` | PCM 16 kHz in, PCM out (24 kHz), converted | native, `BLOCKING` (not on the thinking variant) | socket close; the last reported usage |
+| `gemini-duplex` | `gemini-live-duplex-1` (`thinking` low, medium or high, default low) | `Fola` | PCM 16 kHz in, PCM 24 kHz out, converted, silence included | native, asynchronous | `interaction.complete`, then the server closes; the last reported usage |
 | `deepgram` | `gemini-3.8-flash` or `gemini-3.5-flash-lite` (no thinking level) | ElevenLabs Brian voice id | mu-law 8 kHz both ways | native functions, deferred until end of turn | socket close; no usage |
 
 ElevenLabs Realtime is the OpenAI Realtime protocol over WebSocket. Its socket refuses the account key, so each call first mints
@@ -157,6 +158,13 @@ access) and connects with that. ElevenLabs documents Realtime as a cascaded stac
 not call tools (it writes the tool name into its speech), so Voice declares none for Mini: use Max where the model must call
 `end_call` (`phone doctor` shows `tools` as false then). `language` (default `en`) is the transcription language. The thinking variant needs a level at setup and the plain model refuses one, so `thinking` applies to the variant only (thinking adds delay). Gemini Live carries the key in the WebSocket URL: Voice
 never logs it, and no error text or receipt includes it.
+
+`gemini-duplex` is Gemini Live Duplex 1 (preview, `v1beta`) on Google's Live Interactions socket: the model listens while it talks and
+owns turn-taking, so there is no voice-activity setting, interruption event or `clear`. It takes no text once a session has begun, so it
+has no greeting request, nudge, side coach, live transfer (`transfer_call`) or `skipVoicemail`; how the call began is the end of its
+instructions. A provider that streams silence (this one, GPT-Live) has that silence dropped while more than 160 ms waits at Twilio, so
+an early burst does not delay every later reply. Its concurrent sessions are few (10 at Google's tier 1). Known gap: it often says a
+goodbye without calling `end_call`, and the idle hang-up ends the call.
 
 An outbound ElevenLabs call opens its session when it is dialed, not when the callee answers: ElevenLabs takes 1.3 to 3.9 s to bring up a
 configured session (the secret and the socket take about 0.2 s; minting the secret without the configuration and sending it with the
