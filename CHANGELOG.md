@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The `gemini` provider takes `gemini-live-1` (Google, 2026-12-16), on the same socket and settings as `gemini-4-live`.
 - An outbound request whose creation Twilio never confirmed settles by itself: the service finds the call Twilio created for it (by the
   request's own answer URL in Twilio's log of the call), or records `rejected` once the longest possible call would be over and Twilio has none. It stayed `uncertain`
   for good, took one of `maxCalls` and kept the listener from ever being idle (Quarre, 2026-12-17 to 12-21). Pending calls are read
