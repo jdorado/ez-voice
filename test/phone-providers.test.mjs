@@ -11,7 +11,7 @@ import {PROVIDERS, createAdapter} from '../src/phone-providers/index.mjs';
 import {ulawToPcm, pcmToUlaw, pcmFromBytes, pcmBytes, Upsampler, Downsampler, Framer, FRAME} from '../src/phone-providers/g711.mjs';
 
 const base = {accountSid: 'AC' + '1'.repeat(32), authToken: '2'.repeat(32), number: '+15551230001', origin: 'https://phone.example.com', instructions: 'Synthetic audio test'};
-const keys = {openai: 'sk-synthetic123456789', elevenlabs: 'sk_' + 'a'.repeat(24), gemini: 'AIza' + 'b'.repeat(35), deepgram: 'c'.repeat(40), external: 'ext_' + 'e'.repeat(28)};
+const keys = {openai: 'sk-synthetic123456789', elevenlabs: 'sk_' + 'a'.repeat(24), gemini: 'AIza' + 'b'.repeat(35), 'gemini-duplex': 'AIza' + 'b'.repeat(35), deepgram: 'c'.repeat(40), external: 'ext_' + 'e'.repeat(28)};
 const streamSid = 'MZ' + '4'.repeat(32);
 const wait = async fn => {for (let i = 0; i < 100; i++) {if (fn()) return; await new Promise(r => setTimeout(r, 10));} throw Error('Timed out');};
 
@@ -78,7 +78,7 @@ test('the framer emits whole 20 ms frames and pads the last one with silence', (
 
 test('provider, model, voice and key shape are validated per provider', () => {
   const ok = provider => validatePhoneConfig({...base, apiKey: keys[provider], provider});
-  assert.deepEqual(Object.keys(PROVIDERS), ['openai', 'elevenlabs', 'gemini', 'deepgram', 'external']);
+  assert.deepEqual(Object.keys(PROVIDERS), ['openai', 'elevenlabs', 'gemini', 'gemini-duplex', 'deepgram', 'external']);
   assert.equal(validatePhoneConfig({...base, apiKey: keys.openai}).provider, 'openai');
   assert.equal(ok('openai').model, 'gpt-live-1'); assert.equal(ok('openai').voice, 'marin');
   assert.equal(ok('elevenlabs').model, 'eleven_realtime_v1_mini'); assert.equal(ok('elevenlabs').voice, 'brian');
@@ -103,7 +103,7 @@ test('doctor reports the configured provider and model', async () => {
     await writeFile(join(state, 'phone', 'config.json'), JSON.stringify({...base, apiKey: keys.gemini, provider: 'gemini'}));
     const doctor = await phoneCommand(state, ['doctor']);
     assert.equal(doctor.provider, 'gemini'); assert.equal(doctor.model, 'gemini-3.8-live'); assert(!JSON.stringify(doctor).includes(keys.gemini));
-    assert.deepEqual((await phoneCommand(await mkdtemp(join(tmpdir(), 'ez-voice-empty-')), ['doctor'])).providers, ['openai', 'elevenlabs', 'gemini', 'deepgram', 'external']);
+    assert.deepEqual((await phoneCommand(await mkdtemp(join(tmpdir(), 'ez-voice-empty-')), ['doctor'])).providers, ['openai', 'elevenlabs', 'gemini', 'gemini-duplex', 'deepgram', 'external']);
   } finally {await rm(state, {recursive: true, force: true});}
 });
 
@@ -569,6 +569,47 @@ test('gemini sets up native tools and sends caller audio as 8 kHz PCM', async ()
   const high = await call('gemini', {model: 'gemini-3.8-live-extended-thinking', thinking: 'high'});
   await wait(() => high.socket()?.events.length);
   assert.deepEqual(high.socket().events[0].setup.generationConfig.thinkingConfig, {thinkingLevel: 'high'}); await high.audio.close('test_done');
+});
+
+test('gemini-duplex creates its session on the Live Interactions socket, streams 16 kHz in and mu-law frames out, and answers tools by id', async () => {
+  const line = {...base, apiKey: keys.gemini, provider: 'gemini-duplex'};
+  assert.equal(validatePhoneConfig({...line, thinking: 'medium'}).model, 'gemini-live-duplex-1');
+  assert.throws(() => validatePhoneConfig({...line, thinking: 'minimal'}), /thinking/); assert.throws(() => validatePhoneConfig({...line, model: 'gemini-4-live'}), /model/);
+  const {audio, twilio, socket, ready} = await call('gemini-duplex', {voice: 'Sulafat', idleSeconds: 0, call: {id: 'CA1', direction: 'in'}, endCallGraceMs: 50, endCallQuietMs: 100, endCallDrainMs: 100});
+  await wait(() => socket()?.events.length);
+  assert.equal(socket().url, 'wss://generativelanguage.googleapis.com/v1beta/interactions/live'); assert.equal(socket().options.headers['x-goog-api-key'], keys.gemini);
+  const create = socket().events[0];
+  assert.deepEqual([create.event_type, create.model, create.store], ['interaction.create', 'gemini-live-duplex-1', false]);
+  assert.match(create.system_instruction, /^Synthetic audio test\n\n.*end_call.*\n\n\(The call has connected: answer it\.\)$/, 'no text is taken later: the instructions say it');
+  assert.deepEqual(create.generation_config, {thinking_level: 'low', speech_config: [{voice: 'Sulafat', language: 'en-US'}], audio_config: {input_stream: 'audio/pcm;rate=16000'}});
+  assert.deepEqual(create.tools.map(t => [t.type, t.name, t.parameters]), [['function', 'end_call', {type: 'object', properties: {}}]]);
+  socket().receive({event_type: 'interaction.created', interaction_id: 'v1_x'}); await wait(() => ready() === 1);
+  audio.input(loudFrame());
+  const sent = socket().events.at(-1); assert.equal(sent.event_type, 'input.audio.append'); assert.equal(Buffer.from(sent.data, 'base64').length, 640, '20 ms at 16 kHz');
+  const out = pcm => socket().receive({event_type: 'output.audio.append', data: pcmBytes(pcm).toString('base64'), stream_id: 'out_0'});
+  for (let i = 0; i < 5; i++) out(new Int16Array(960));
+  assert.equal(audio.stats.firstSpeechMs, undefined, 'streamed silence is not speech');
+  for (let i = 0; i < 5; i++) out(tone(500, 24000, 40));
+  assert(audio.stats.firstSpeechMs >= 0);
+  const media = twilio.sent.filter(m => m.event === 'media').map(m => Buffer.from(m.media.payload, 'base64'));
+  assert(media.length && media.every(b => b.length % FRAME === 0));
+  const queued = () => twilio.sent.filter(m => m.event === 'media').length, before = queued();
+  for (let i = 0; i < 50; i++) out(new Int16Array(960)); // 2 s of streamed silence at once: it must not wait at Twilio ahead of the next words
+  assert(queued() - before <= 6, `silence behind a full queue is dropped (${queued() - before} chunks queued)`);
+  const said = (transcript_id, source, ...texts) => { socket().receive({event_type: 'output.transcript.start', transcript_id, source}); for (const text of texts) socket().receive({event_type: 'output.transcript.delta', transcript_id, text, transcription_type: 'final'}); };
+  said('tr_0', 'user', ' Who is', ' this?'); said('tr_1', 'model', " It's", ' Sharon.');
+  socket().receive({event_type: 'interaction.status_update', status: 'idle', usage: {total_audio_seconds: 15}});
+  socket().receive({event_type: 'function_call', call_id: 'fc_1', name: 'search_library', arguments: {}});
+  socket().receive({event_type: 'function_call', call_id: 'fc_2', name: 'end_call', arguments: {}});
+  assert.deepEqual(socket().events.filter(e => e.event_type === 'function_result'), [{event_type: 'function_result', call_id: 'fc_1', name: 'search_library', is_error: false, result: {error: 'unknown_tool'}}]);
+  await wait(() => socket().events.at(-1).event_type === 'interaction.complete'); socket().close();
+  const stats = await audio.done;
+  assert.equal(stats.reason, 'end_call'); assert.deepEqual(stats.usage, {total_audio_seconds: 15});
+  assert.deepEqual(stats.transcript.map(t => [t.who, t.text]), [['caller', 'Who is this?'], ['model', "It's Sharon."]]);
+  assert(!JSON.stringify(stats).includes(keys.gemini));
+  const placed = await call('gemini-duplex', {idleSeconds: 0, call: {id: 'CA2', direction: 'out'}});
+  await wait(() => placed.socket()?.events.length); assert.match(placed.socket().events[0].system_instruction, /You placed this call/);
+  await placed.audio.close('test_done');
 });
 
 test('gemini model audio becomes whole 20 ms mu-law frames, a barge-in clears Twilio, and tools answer by id', async () => {

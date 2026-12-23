@@ -1,6 +1,7 @@
 import {OpenAIAdapter} from './openai.mjs';
 import {ElevenLabsAdapter} from './elevenlabs.mjs';
 import {GeminiAdapter} from './gemini.mjs';
+import {GeminiDuplexAdapter} from './gemini-duplex.mjs';
 import {DeepgramAdapter} from './deepgram.mjs';
 import {ExternalAdapter} from './external.mjs';
 
@@ -38,6 +39,7 @@ export const PROVIDERS = {
   [OpenAIAdapter.id]: OpenAIAdapter,
   [ElevenLabsAdapter.id]: ElevenLabsAdapter,
   [GeminiAdapter.id]: GeminiAdapter,
+  [GeminiDuplexAdapter.id]: GeminiDuplexAdapter,
   [DeepgramAdapter.id]: DeepgramAdapter,
   [ExternalAdapter.id]: ExternalAdapter,
 };

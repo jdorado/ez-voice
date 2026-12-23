@@ -44,6 +44,11 @@ const HELLO_MAX_MS = 2000;
 // 2026-11-17).
 const BARGE_RMS = 700, BARGE_MS = 300, ECHO_TAIL_MS = 600;
 
+// A provider that streams silence between its words (`audioMeansSpeech` false) never lets Twilio's queue run dry, so audio that once came
+// early, such as the burst a session starts with, delays every later reply by as much (Gemini Live Duplex in the lab, 2026-12-23: replies
+// at 1.1 s on one call and at a steady 2.0 s on the next). Its silence, once QUIET_MS long, is not queued while more than QUEUE_MS waits.
+const QUEUE_MS = 160, QUIET_MS = 160;
+
 const TRACED = new Set(['input_audio_buffer.speech_started', 'input_audio_buffer.speech_stopped', 'input_audio_buffer.committed', 'input_audio_buffer.commit',
   'response.created', 'response.done', 'response.cancel', 'response.create', 'response.output_audio.delta', 'output_audio_buffer.cleared',
   'conversation.item.truncate', 'conversation.item.truncated', 'error']);
@@ -436,6 +441,10 @@ export class PhoneAudio {
         }
         const bytes = Buffer.from(item.audio, 'base64').length; this.stats.outputBytes += bytes;
         this.stats.firstAudioMs ??= now - this.startedAt;
+        if (!this.adapter.constructor.audioMeansSpeech) {
+          this.modelQuietMs = sound ? 0 : (this.modelQuietMs ?? 0) + bytes / 8;
+          if (this.modelQuietMs > QUIET_MS && (this.playedUntil ?? 0) - now > QUEUE_MS) break;
+        }
         if (this.ringing) {
           if (!sound) break; // the silence some providers stream while the line still rings
           this.stopRing('speech');
