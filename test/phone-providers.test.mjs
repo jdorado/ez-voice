@@ -1582,3 +1582,59 @@ test('external provider drops ringback frames, notifies ringing, closes on ringb
   assert(answered.audio.stats.answeredAfterRingMs > 0);
   answered.audio.close('test_done'); answered.socket().close(); await answered.audio.done;
 });
+
+test('an answered Gemini call that goes quiet after the greeting is picked up again, twice at most, and never over a caller', async () => {
+  const quiet = Buffer.alloc(160, 0xff).toString('base64'), low = pcmToUlaw(Int16Array.from(tone(300, 8000, 20), x => Math.round(x / 40))).toString('base64');
+  const said = ms => ({serverContent: {modelTurn: {parts: [{inlineData: {mimeType: 'audio/pcm;rate=24000', data: pcmBytes(tone(300, 24000, ms)).toString('base64')}}]}}});
+  const done = {serverContent: {turnComplete: true}};
+  const answered = async (settings = {greet: true, call: {id: 'CA1', direction: 'in'}}) => {
+    const c = await call('gemini', {idleSeconds: 0, ...settings});
+    await wait(() => c.socket()?.events.length); c.socket().receive({setupComplete: {}}); await wait(() => c.ready() === 1);
+    c.socket().receive(said(200)); c.socket().receive(done);
+    return {...c, asks: () => c.socket().events.filter(e => e.clientContent?.turns?.[0]?.parts?.[0]?.text?.includes('quiet since you last spoke')).length};
+  };
+  const frames = async (c, frame, ms) => { const until = Date.now() + ms; while (Date.now() < until) { c.audio.input(frame); await sleep(20); } };
+  await Promise.all([
+    (async () => { // a silent caller: asked at 2 s, again 4 s after that line, then left alone
+      const c = await answered();
+      await frames(c, quiet, 1900); assert.equal(c.asks(), 0);
+      await frames(c, quiet, 600); assert.equal(c.asks(), 1);
+      c.socket().receive(said(200)); c.socket().receive(done);
+      await frames(c, quiet, 3800); assert.equal(c.asks(), 1);
+      await frames(c, quiet, 800); assert.equal(c.asks(), 2);
+      c.socket().receive(said(200)); c.socket().receive(done);
+      await frames(c, quiet, 7000); assert.equal(c.asks(), 2); assert.equal(c.audio.stats.openingAsks, 2);
+      await c.audio.close('test_done');
+    })(),
+    (async () => { // words lost under the greeting: the model is asked, though no voice was marked
+      const c = await answered();
+      for (let i = 0; i < 8; i++) c.audio.input(loudFrame());
+      assert.equal(c.audio.voiceAt, undefined);
+      await frames(c, quiet, 2500); assert.equal(c.asks(), 1);
+      await c.audio.close('test_done');
+    })(),
+    (async () => { // a caller heard after the greeting belongs to the nudge
+      const c = await answered();
+      await frames(c, quiet, 1000); await frames(c, Buffer.alloc(160, 0x80).toString('base64'), 200);
+      await frames(c, quiet, 3000); assert.equal(c.asks(), 0); assert.equal(c.audio.stats.nudges, 1);
+      await c.audio.close('test_done');
+    })(),
+    (async () => { // the greeting cut off and answered: the opening is over
+      const c = await answered();
+      c.socket().receive(said(200)); c.socket().receive(done);
+      await frames(c, quiet, 3000); assert.equal(c.asks(), 0);
+      await c.audio.close('test_done');
+    })(),
+    (async () => { // a low voice is waited out, for a bounded time
+      const c = await answered();
+      await frames(c, low, 3500); assert.equal(c.asks(), 0);
+      await frames(c, low, 1200); assert.equal(c.asks(), 1);
+      await c.audio.close('test_done');
+    })(),
+    (async () => { // a call we placed is never picked up again this way
+      const c = await answered({call: {id: 'CA1', direction: 'out'}});
+      await frames(c, quiet, 3000); assert.equal(c.asks(), 0);
+      await c.audio.close('test_done');
+    })(),
+  ]);
+});

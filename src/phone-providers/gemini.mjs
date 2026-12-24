@@ -66,8 +66,12 @@ export class GeminiAdapter {
   }
   // Gemini answers turns only: the greeting is a turn that says the call connected, so the model speaks first.
   greet({placed = false} = {}) { return [{clientContent: {turns: [{role: 'user', parts: [{text: connected(placed)}]}], turnComplete: true}}]; }
-  // Told to answer when it stayed silent after the caller's voice (phone-audio.mjs, NUDGE_MS).
-  nudge() { return [{clientContent: {turns: [{role: 'user', parts: [{text: '(Answer what the caller just said.)'}]}], turnComplete: true}}]; }
+  // Told to speak when the line went silent: after the caller's voice (phone-audio.mjs, NUDGE_MS), or after its greeting (`opening`,
+  // OPENING_QUIET_MS), where the caller may have spoken over it.
+  nudge({opening = false} = {}) {
+    const text = opening ? '(The line has been quiet since you last spoke. If the caller said something, answer it; if not, say one short line so they know someone is here.)' : '(Answer what the caller just said.)';
+    return [{clientContent: {turns: [{role: 'user', parts: [{text}]}], turnComplete: true}}];
+  }
   // A note to the model from the call itself (a transfer's outcome, the handover sentence): a user turn it answers, kept out of the
   // transcript. Gemini takes a turn sent while it speaks as an interruption, so nothing is sent while a reply is in flight (an empty
   // answer: the bridge asks again shortly). The next reply to begin is the model taking it.

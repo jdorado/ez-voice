@@ -293,6 +293,10 @@ of voice, then 400 ms of quiet, and the model is sent "(You placed this call and
 provider and the voicemail screen; a reply the model already began stands. Left to Gemini's own turn detection, a short
 "Hello?" waited for the nudge on half the placed calls and the model sometimes took a call it placed for a callback.
 
+An answered call on a Gemini line that goes quiet after the greeting is picked up again: after 2 s with nobody heard the model is
+asked to answer what the caller may have said over the greeting, or to say one short line, and once more after 4 s
+(`openingAsks` in the receipt). It ends once the caller is heard or the model has answered them. What it says is the line's instructions'.
+
 A placed call can be answered by the network while the far end still rings (a VoIP number that forwards the call). A
 call-progress tone (ringback, busy, dial, 400 + 450 or 425 Hz) heard for 400 ms in a row marks the line as ringing for the
 next 6.5 s: the caller's audio then reaches the provider as silence, the silent-answer greeting and a fixed opener wait, and
