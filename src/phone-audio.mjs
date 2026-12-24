@@ -34,9 +34,11 @@ const NUDGE_MS = 2500;
 // voice is then taken for its echo, so no nudge follows, and the provider may drop their words). Of 115 callers who stayed through the
 // greeting, 47 then heard 3 s or more of nothing and 28 left in it; one said "I'm calling." over it and got 5 s of silence (Quarre,
 // 2026-12-17 to 12-24). After OPENING_QUIET_MS of quiet the model is asked to speak again, OPENING_ASKS times at most, the second after
-// twice as long, until the caller is heard (the nudge has them from there) or the model answers on its own. A low voice (OPENING_VOICE_RMS,
-// about -45 dBFS) in the last OPENING_HOLD_MS may be a caller mid-word: it is waited out, at most another OPENING_QUIET_MS.
-const OPENING_QUIET_MS = 2000, OPENING_ASKS = 2, OPENING_VOICE_RMS = 180, OPENING_HOLD_MS = 800;
+// twice as long. The quiet starts over with anything the model does (speech still playing, a reply on its way, a tool call) and lasts
+// NUDGE_MS after a sound that may be a low voice (OPENING_VOICE_RMS, about -45 dBFS), so nobody is talked over; sound without a pause for
+// OPENING_NOISE_MS is the line, not a person. The opening ends with the first reply to a caller who was heard, or with a clear voice after
+// the greeting, which the nudge answers.
+const OPENING_QUIET_MS = 2000, OPENING_ASKS = 2, OPENING_VOICE_RMS = 180, OPENING_HEARD_MS = 250, OPENING_PAUSE_MS = 800, OPENING_NOISE_MS = 6000;
 // A placed call on such a line (no fixed opener: the model writes its first words) opens when the callee's hello ends: told it placed
 // the call, the model speaks at once. Left to Gemini 4 Live's own turn detection, a short "Hello?" went unanswered on 18 of 33 placed
 // calls until the nudge (a median 3.8 s from the hello to our first word; 10 of the 33 owners hung up within 10 s, most mid-opening), and
@@ -207,20 +209,30 @@ export class PhoneAudio {
     this.nudged = true; this.stats.nudges = (this.stats.nudges ?? 0) + 1;
     for (const message of this.adapter.nudge()) this.send(message);
   }
-  // The quiet after an answered call's greeting (see OPENING_QUIET_MS). `modelTurns` counts the replies that sounded: one more than the
-  // greeting and the asks is an answer to the caller, and the opening is over.
+  // The quiet after an answered call's greeting (see OPENING_QUIET_MS). `opening` lives from the greeting's first sound to the opening's end.
   watchOpening(payload, now) {
-    const asks = this.stats.openingAsks ?? 0;
-    if (!this.config.greet || asks >= OPENING_ASKS || this.voiceAt !== undefined || this.modelSoundAt === undefined || (this.modelTurns ?? 0) > 1 + asks) return;
-    if (voiceLevel(payload) >= OPENING_VOICE_RMS) this.murmurAt = now;
-    if (this.modelTurnOpen || this.adapter.responding || this.pendingTools.size || this.endingAt || !this.usable) return;
-    const spoke = Math.max(this.soundUntil ?? 0, this.modelSoundAt), wait = OPENING_QUIET_MS * (asks + 1), quiet = now - Math.max(spoke, this.askedAt ?? 0);
-    if (quiet < wait || (now - (this.murmurAt ?? -Infinity) < OPENING_HOLD_MS && quiet < wait + OPENING_QUIET_MS)) return;
-    this.askedAt = now; this.stats.openingAsks = asks + 1;
+    const o = this.opening;
+    if (!o) return;
+    if (this.voiceAt > o.begun) return void (this.opening = null);
+    const playing = now < (this.soundUntil ?? 0) + ECHO_TAIL_MS, level = voiceLevel(payload);
+    if (level >= (playing ? BARGE_RMS : OPENING_VOICE_RMS)) { // over the model's speech only a loud voice is not its echo
+      if (now - (o.soundAt ?? -Infinity) > OPENING_PAUSE_MS) Object.assign(o, {soundFrom: now, soundMs: 0});
+      o.soundAt = now; o.soundMs += Buffer.from(payload, 'base64').length / 8;
+      if (o.soundMs >= OPENING_HEARD_MS) o.heard = true;
+    }
+    if (o.speaking || this.adapter.responding || this.pendingTools.size || this.endingAt || !this.usable || now < (this.soundUntil ?? 0)) return void (o.quietFrom = now);
+    if (o.asks >= OPENING_ASKS || now - o.quietFrom < OPENING_QUIET_MS * (o.asks + 1)) return;
+    if (now - (o.soundAt ?? -Infinity) < NUDGE_MS && o.soundAt - o.soundFrom < OPENING_NOISE_MS) return;
+    o.quietFrom = now; this.stats.openingAsks = ++o.asks;
     for (const message of this.adapter.nudge({opening: true})) this.send(message);
   }
-  // A reply that sounded is over: it ended, or the caller cut it off.
-  endModelTurn() { if (this.modelTurnOpen) { this.modelTurnOpen = false; this.modelTurns = (this.modelTurns ?? 0) + 1; } }
+  // The model's sound, during an answered call's opening: the greeting begins it, and a reply to a caller who was heard ends it.
+  openingSound(now) {
+    if (this.opening === undefined) this.opening = this.config.greet ? {begun: now, quietFrom: now, asks: 0, heard: false, speaking: true} : null;
+    else if (this.opening && !this.opening.speaking) this.opening = this.opening.heard ? null : Object.assign(this.opening, {speaking: true});
+  }
+  // The provider heard the caller (their words, or a reply they cut off), however low their voice on the line.
+  openingHeard() { if (this.opening) Object.assign(this.opening, {heard: true, soundAt: Date.now(), soundFrom: Date.now(), soundMs: 0}); }
   // A placed call's opening on a line without a fixed opener (see HELLO_MAX_MS): the callee's voice for at least OPENER_HELLO_MS, then
   // OPENER_QUIET_MS of quiet, as the opener lines hear a hello. Asked once, and only while the model has not begun a reply of its own
   // (its late transcript of the hello is no reply: on the 2026-12-15 call it arrived, and the model still waited for the nudge).
@@ -450,7 +462,7 @@ export class PhoneAudio {
         if (sound) {this.conversationStarted = true; this.activeAt = now; this.stats.firstSpeechMs ??= now - this.startedAt;}
         // The provider's share of the reply gap: the caller's turn ending (as the provider says it) to the model's first sound.
         // The Twilio recording adds the network on both sides.
-        if (sound) { this.modelSoundAt = now; this.modelTurnOpen = true; }
+        if (sound) { this.modelSoundAt = now; this.openingSound(now); }
         if (sound && this.callerStoppedAt !== undefined) {
           const replies = this.stats.replyMs ??= [];
           if (replies.length < 64 && now - this.callerStoppedAt < 15000) replies.push(now - this.callerStoppedAt); // a later, unrelated sound is no reply
@@ -489,7 +501,7 @@ export class PhoneAudio {
             if (this.soundHeardAt !== undefined && (this.stats.turnEndMs ??= []).length < 64) this.stats.turnEndMs.push(this.callerStoppedAt - this.soundHeardAt);
           }
           if (item.start) { this.cancelTools(true); this.turn++; }
-          this.callerSpeaking = true; this.stats.inputTranscriptEvents++; this.stopRing('caller');
+          this.callerSpeaking = true; this.stats.inputTranscriptEvents++; this.stopRing('caller'); this.openingHeard();
         } else { this.callerSpeaking = false; if (this.handover?.heard && String(item.text ?? item.delta ?? '').trim()) this.handover.spoke = true; this.muteToolSpeech(item); }
         this.activeAt = Date.now();
         if (item.who === 'caller' && (this.endOnMailbox(item.text) || this.endOnFirstTurnMailbox(item.text))) break;
@@ -503,7 +515,7 @@ export class PhoneAudio {
         if (this.handover && item.text === this.handover.text) this.handover.heard = true;
         break;
       case 'audio_done':
-        this.endModelTurn();
+        if (this.opening) this.opening.speaking = false;
         // the reply to the handover note has been sent: once Twilio has played it, the caller is moved
         if (this.handover?.spoke && !this.handover.marked) {
           this.handover.marked = true;
@@ -521,7 +533,7 @@ export class PhoneAudio {
         if (item.id || item.request) this.cancelTools(false, item.request, item.id);
         break;
       case 'interrupted':
-        this.endModelTurn();
+        this.openingHeard(); if (this.opening) this.opening.speaking = false;
         this.cancelTools(true); this.turn++;
         // The caller talked over the model: what Twilio has queued would play after they stopped.
         this.speakingUntil = this.playedUntil = this.soundUntil = 0;

@@ -1583,58 +1583,111 @@ test('external provider drops ringback frames, notifies ringing, closes on ringb
   answered.audio.close('test_done'); answered.socket().close(); await answered.audio.done;
 });
 
-test('an answered Gemini call that goes quiet after the greeting is picked up again, twice at most, and never over a caller', async () => {
-  const quiet = Buffer.alloc(160, 0xff).toString('base64'), low = pcmToUlaw(Int16Array.from(tone(300, 8000, 20), x => Math.round(x / 40))).toString('base64');
-  const said = ms => ({serverContent: {modelTurn: {parts: [{inlineData: {mimeType: 'audio/pcm;rate=24000', data: pcmBytes(tone(300, 24000, ms)).toString('base64')}}]}}});
-  const done = {serverContent: {turnComplete: true}};
-  const answered = async (settings = {greet: true, call: {id: 'CA1', direction: 'in'}}) => {
-    const c = await call('gemini', {idleSeconds: 0, ...settings});
-    await wait(() => c.socket()?.events.length); c.socket().receive({setupComplete: {}}); await wait(() => c.ready() === 1);
-    c.socket().receive(said(200)); c.socket().receive(done);
-    return {...c, asks: () => c.socket().events.filter(e => e.clientContent?.turns?.[0]?.parts?.[0]?.text?.includes('quiet since you last spoke')).length};
-  };
-  const frames = async (c, frame, ms) => { const until = Date.now() + ms; while (Date.now() < until) { c.audio.input(frame); await sleep(20); } };
-  await Promise.all([
-    (async () => { // a silent caller: asked at 2 s, again 4 s after that line, then left alone
-      const c = await answered();
-      await frames(c, quiet, 1900); assert.equal(c.asks(), 0);
-      await frames(c, quiet, 600); assert.equal(c.asks(), 1);
-      c.socket().receive(said(200)); c.socket().receive(done);
-      await frames(c, quiet, 3800); assert.equal(c.asks(), 1);
-      await frames(c, quiet, 800); assert.equal(c.asks(), 2);
-      c.socket().receive(said(200)); c.socket().receive(done);
-      await frames(c, quiet, 7000); assert.equal(c.asks(), 2); assert.equal(c.audio.stats.openingAsks, 2);
-      await c.audio.close('test_done');
-    })(),
-    (async () => { // words lost under the greeting: the model is asked, though no voice was marked
-      const c = await answered();
-      for (let i = 0; i < 8; i++) c.audio.input(loudFrame());
-      assert.equal(c.audio.voiceAt, undefined);
-      await frames(c, quiet, 2500); assert.equal(c.asks(), 1);
-      await c.audio.close('test_done');
-    })(),
-    (async () => { // a caller heard after the greeting belongs to the nudge
-      const c = await answered();
-      await frames(c, quiet, 1000); await frames(c, Buffer.alloc(160, 0x80).toString('base64'), 200);
-      await frames(c, quiet, 3000); assert.equal(c.asks(), 0); assert.equal(c.audio.stats.nudges, 1);
-      await c.audio.close('test_done');
-    })(),
-    (async () => { // the greeting cut off and answered: the opening is over
-      const c = await answered();
-      c.socket().receive(said(200)); c.socket().receive(done);
-      await frames(c, quiet, 3000); assert.equal(c.asks(), 0);
-      await c.audio.close('test_done');
-    })(),
-    (async () => { // a low voice is waited out, for a bounded time
-      const c = await answered();
-      await frames(c, low, 3500); assert.equal(c.asks(), 0);
-      await frames(c, low, 1200); assert.equal(c.asks(), 1);
-      await c.audio.close('test_done');
-    })(),
-    (async () => { // a call we placed is never picked up again this way
-      const c = await answered({call: {id: 'CA1', direction: 'out'}});
-      await frames(c, quiet, 3000); assert.equal(c.asks(), 0);
-      await c.audio.close('test_done');
-    })(),
-  ]);
+// The opening of an answered Gemini call: the greeting (`greetingMs` of speech) has been sent, and the caller's frames follow in real time.
+async function opening({greetingMs = 200, before, cut = false, ...settings} = {}) {
+  const c = await call('gemini', {idleSeconds: 0, greet: true, call: {id: 'CA1', direction: 'in'}, ...settings});
+  await wait(() => c.socket()?.events.length); c.socket().receive({setupComplete: {}}); await wait(() => c.ready() === 1);
+  const level = x => pcmToUlaw(Int16Array.from(tone(300, 8000, 20), v => Math.round(v * x / 8485))).toString('base64'); // a frame at that RMS
+  const server = serverContent => c.socket().receive({serverContent});
+  const o = {...c, server, quiet: Buffer.alloc(160, 0xff).toString('base64'), low: level(490), loud: level(3000),
+    audio: ms => server({modelTurn: {parts: [{inlineData: {mimeType: 'audio/pcm;rate=24000', data: pcmBytes(tone(300, 24000, ms)).toString('base64')}}]}}),
+    done: () => server({turnComplete: true}), says: ms => { o.audio(ms); o.done(); },
+    frames: async (frame, ms) => { const until = Date.now() + ms; while (Date.now() < until) { c.audio.input(frame); await sleep(20); } },
+    asks: () => c.socket().events.filter(e => e.clientContent?.turns?.[0]?.parts?.[0]?.text?.includes('quiet since you last spoke')).length,
+    end: () => c.audio.close('test_done'), phone: c.audio};
+  before?.(o); if (cut) o.audio(greetingMs); else o.says(greetingMs); return o;
+}
+const openings = {
+  'a silent caller: asked at 2 s, again 4 s after that line, then left alone': async () => {
+    const c = await opening();
+    await c.frames(c.quiet, 1900); assert.equal(c.asks(), 0);
+    await c.frames(c.quiet, 600); assert.equal(c.asks(), 1);
+    c.says(200); await c.frames(c.quiet, 3800); assert.equal(c.asks(), 1);
+    await c.frames(c.quiet, 800); assert.equal(c.asks(), 2);
+    c.says(200); await c.frames(c.quiet, 7000); assert.equal(c.asks(), 2); assert.equal(c.phone.stats.openingAsks, 2);
+    await c.end();
+  },
+  'words lost under the greeting: asked, though no voice was marked': async () => {
+    const c = await opening({greetingMs: 400});
+    await c.frames(c.loud, 300); assert.equal(c.phone.voiceAt, undefined);
+    await c.frames(c.quiet, 2100); assert.equal(c.asks(), 0);
+    await c.frames(c.quiet, 700); assert.equal(c.asks(), 1);
+    await c.end();
+  },
+  'a clear voice after the greeting belongs to the nudge': async () => {
+    const c = await opening();
+    await c.frames(c.quiet, 1000); await c.frames(c.loud, 200); await c.frames(c.quiet, 3000);
+    assert.equal(c.asks(), 0); assert.equal(c.phone.stats.nudges, 1);
+    await c.end();
+  },
+  'a loud voice before the greeting does not turn it off': async () => {
+    const c = await opening({before: o => o.phone.input(o.loud)});
+    assert(c.phone.voiceAt); await c.frames(c.quiet, 2600); assert.equal(c.asks(), 1);
+    await c.end();
+  },
+  'a long greeting cut off: the quiet counts from the caller, not from when its audio arrived': async () => {
+    const c = await opening({greetingMs: 6000});
+    await c.frames(c.low, 2500); c.server({interrupted: true}); await c.frames(c.low, 1500); assert.equal(c.asks(), 0);
+    await c.frames(c.quiet, 2200); assert.equal(c.asks(), 0);
+    c.says(200); await c.frames(c.quiet, 5000); assert.equal(c.asks(), 0); // answered: the opening is over
+    await c.end();
+  },
+  'a greeting only the provider heard cut off: picked up once, and over with the answer': async () => {
+    const c = await opening({greetingMs: 6000, cut: true}); // no turnComplete: the interruption is the turn's end
+    await c.frames(c.quiet, 1000); c.server({interrupted: true}); await c.frames(c.quiet, 2300); assert.equal(c.asks(), 0);
+    await c.frames(c.quiet, 500); assert.equal(c.asks(), 1);
+    c.says(200); await c.frames(c.quiet, 5000); assert.equal(c.asks(), 1);
+    await c.end();
+  },
+  'a low voice is never talked over, and its answer is waited for': async () => {
+    const c = await opening();
+    await c.frames(c.quiet, 1000); await c.frames(c.low, 4500); assert.equal(c.asks(), 0);
+    await c.frames(c.quiet, 2300); assert.equal(c.asks(), 0);
+    await c.frames(c.quiet, 500); assert.equal(c.asks(), 1);
+    await c.end();
+  },
+  'a caller only the provider heard': async () => {
+    const c = await opening();
+    await c.frames(c.quiet, 1800); c.server({inputTranscription: {text: 'hi there'}});
+    await c.frames(c.quiet, 2200); assert.equal(c.asks(), 0);
+    c.says(200); await c.frames(c.quiet, 5000); assert.equal(c.asks(), 0);
+    await c.end();
+  },
+  'an ask with no reply, then a caller who was answered: no second ask': async () => {
+    const c = await opening();
+    await c.frames(c.quiet, 2300); assert.equal(c.asks(), 1);
+    await c.frames(c.low, 600); c.says(200); await c.frames(c.quiet, 5000); assert.equal(c.asks(), 1);
+    await c.end();
+  },
+  'a line that is never quiet is still picked up': async () => {
+    const c = await opening();
+    await c.frames(c.low, 5000); assert.equal(c.asks(), 0);
+    await c.frames(c.low, 2300); assert.equal(c.asks(), 1);
+    await c.end();
+  },
+  'a reply on its way is not interrupted': async () => {
+    const c = await opening();
+    await c.frames(c.quiet, 1000); c.server({outputTranscription: {text: 'Hi'}}); await c.frames(c.quiet, 2500); assert.equal(c.asks(), 0);
+    await c.end();
+  },
+  'a tool call: the quiet starts at its result': async () => {
+    const c = await opening();
+    await c.frames(c.quiet, 500); c.phone.pendingTools.set('t1', new AbortController()); await c.frames(c.quiet, 2500); assert.equal(c.asks(), 0);
+    c.phone.pendingTools.delete('t1'); await c.frames(c.quiet, 1800); assert.equal(c.asks(), 0);
+    await c.frames(c.quiet, 500); assert.equal(c.asks(), 1);
+    await c.end();
+  },
+  'a call that is ending is left alone': async () => {
+    const c = await opening();
+    c.phone.endingAt = Date.now(); await c.frames(c.quiet, 2600); assert.equal(c.asks(), 0);
+    c.phone.endingAt = undefined; await c.end();
+  },
+  'a call we placed is never picked up again this way': async () => {
+    const c = await opening({greet: false, call: {id: 'CA1', direction: 'out'}});
+    await c.frames(c.quiet, 3000); assert.equal(c.asks(), 0);
+    await c.end();
+  },
+};
+test('an answered Gemini call that goes quiet after the greeting is picked up again', {concurrency: true}, async t => {
+  await Promise.all(Object.entries(openings).map(([name, run]) => t.test(name, run)));
 });
