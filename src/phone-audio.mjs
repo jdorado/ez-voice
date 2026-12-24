@@ -30,6 +30,15 @@ const SILENT_ANSWER_MS = 3000;
 // transcript arrives seconds after the words, so it cannot say the caller spoke) the caller's voice on the line decides instead: after
 // this long with no model audio since the caller's voice stopped, the model is nudged to answer, once per caller turn.
 const NUDGE_MS = 2500;
+// An answered call can go quiet right after the model's greeting: the caller waits to hear who it is, or spoke over the greeting (their
+// voice is then taken for its echo, so no nudge follows, and the provider may drop their words). Of 115 callers who stayed through the
+// greeting, 47 then heard 3 s or more of nothing and 28 left in it; one said "I'm calling." over it and got 5 s of silence (Quarre,
+// 2026-12-17 to 12-24). After OPENING_QUIET_MS of quiet the model is asked to speak again, OPENING_ASKS times at most, the second after
+// twice as long. The quiet starts over with anything the model does (speech still playing, a reply on its way, a tool call), and a sound
+// that may be a low voice (OPENING_VOICE_RMS, about -45 dBFS, for OPENING_SOUND_MS) holds the ask for NUDGE_MS after it, so nobody is
+// talked over; a line that is never quiet holds it OPENING_NOISE_MS at most. The opening ends with the model's first reply that is not to
+// an ask, with its reply to an ask once the caller was heard, or with a clear voice after the greeting, which the nudge answers.
+const OPENING_QUIET_MS = 2000, OPENING_ASKS = 2, OPENING_VOICE_RMS = 180, OPENING_SOUND_MS = 100, OPENING_HEARD_MS = 250, OPENING_PAUSE_MS = 800, OPENING_NOISE_MS = 6000;
 // A placed call on such a line (no fixed opener: the model writes its first words) opens when the callee's hello ends: told it placed
 // the call, the model speaks at once. Left to Gemini 4 Live's own turn detection, a short "Hello?" went unanswered on 18 of 33 placed
 // calls until the nudge (a median 3.8 s from the hello to our first word; 10 of the 33 owners hung up within 10 s, most mid-opening), and
@@ -194,10 +203,43 @@ export class PhoneAudio {
     const now = Date.now(), voiced = now >= (this.soundUntil ?? 0) + ECHO_TAIL_MS && voiceLevel(payload) >= BARGE_RMS;
     if (voiced) { this.voiceAt = now; this.nudged = false; }
     this.openOnHello(payload, voiced, now);
+    this.watchOpening(payload, now);
     if (this.voiceAt === undefined || this.nudged || now - this.voiceAt < NUDGE_MS || (this.modelSoundAt ?? 0) > this.voiceAt) return;
     if (now < (this.soundUntil ?? 0) || this.pendingTools.size || !this.usable) return;
     this.nudged = true; this.stats.nudges = (this.stats.nudges ?? 0) + 1;
     for (const message of this.adapter.nudge()) this.send(message);
+  }
+  // The quiet after an answered call's greeting (see OPENING_QUIET_MS). `opening` lives from the greeting's first sound to the opening's end.
+  watchOpening(payload, now) {
+    const o = this.opening;
+    if (!o) return;
+    if (this.voiceAt > o.begun) return void (this.opening = null);
+    const playing = now < (this.soundUntil ?? 0) + ECHO_TAIL_MS, level = voiceLevel(payload);
+    if (level >= (playing ? BARGE_RMS : OPENING_VOICE_RMS)) { // over the model's speech only a loud voice is not its echo
+      if (now - o.frameAt > OPENING_PAUSE_MS) o.soundMs = 0;
+      o.frameAt = now; o.soundMs += Buffer.from(payload, 'base64').length / 8;
+      if (o.soundMs >= OPENING_SOUND_MS) o.soundAt = now;
+      if (o.soundMs >= OPENING_HEARD_MS) o.heard = true;
+    }
+    if (o.speaking || this.adapter.responding || this.pendingTools.size || this.endingAt || !this.usable || now < (this.soundUntil ?? 0)) return void (o.quietFrom = now);
+    const over = now - o.quietFrom - OPENING_QUIET_MS * (o.asks + 1);
+    if (o.asks >= OPENING_ASKS || over < 0 || (now - o.soundAt < NUDGE_MS && over < OPENING_NOISE_MS)) return;
+    o.quietFrom = now; o.asked = true; this.stats.openingAsks = ++o.asks;
+    for (const message of this.adapter.nudge({opening: true})) this.send(message);
+  }
+  // The model's sound: an answered call's greeting begins the opening. A later reply ends it, for the model answered something it heard,
+  // whatever this side made out; only a reply to an ask, with the caller still unheard, leaves it open.
+  openingSound(now) {
+    const o = this.opening;
+    if (o === undefined) this.opening = this.config.greet ? {begun: now, quietFrom: now, frameAt: -Infinity, soundAt: -Infinity, soundMs: 0, asks: 0, asked: false, heard: false, speaking: true} : null;
+    else if (o && !o.speaking) this.opening = o.asked && !o.heard ? Object.assign(o, {asked: false, speaking: true}) : null;
+  }
+  // The provider heard the caller (their words, or a reply they cut off), however low their voice on the line: the quiet starts over. Once an ask has been
+  // answered aloud, that reply was theirs, and the opening is over.
+  openingHeard() {
+    const o = this.opening;
+    if (o?.asks && !o.asked) this.opening = null;
+    else if (o) Object.assign(o, {heard: true, soundAt: Date.now(), quietFrom: Date.now()});
   }
   // A placed call's opening on a line without a fixed opener (see HELLO_MAX_MS): the callee's voice for at least OPENER_HELLO_MS, then
   // OPENER_QUIET_MS of quiet, as the opener lines hear a hello. Asked once, and only while the model has not begun a reply of its own
@@ -428,7 +470,7 @@ export class PhoneAudio {
         if (sound) {this.conversationStarted = true; this.activeAt = now; this.stats.firstSpeechMs ??= now - this.startedAt;}
         // The provider's share of the reply gap: the caller's turn ending (as the provider says it) to the model's first sound.
         // The Twilio recording adds the network on both sides.
-        if (sound) this.modelSoundAt = now;
+        if (sound) { this.modelSoundAt = now; this.openingSound(now); }
         if (sound && this.callerStoppedAt !== undefined) {
           const replies = this.stats.replyMs ??= [];
           if (replies.length < 64 && now - this.callerStoppedAt < 15000) replies.push(now - this.callerStoppedAt); // a later, unrelated sound is no reply
@@ -467,7 +509,7 @@ export class PhoneAudio {
             if (this.soundHeardAt !== undefined && (this.stats.turnEndMs ??= []).length < 64) this.stats.turnEndMs.push(this.callerStoppedAt - this.soundHeardAt);
           }
           if (item.start) { this.cancelTools(true); this.turn++; }
-          this.callerSpeaking = true; this.stats.inputTranscriptEvents++; this.stopRing('caller');
+          this.callerSpeaking = true; this.stats.inputTranscriptEvents++; this.stopRing('caller'); this.openingHeard();
         } else { this.callerSpeaking = false; if (this.handover?.heard && String(item.text ?? item.delta ?? '').trim()) this.handover.spoke = true; this.muteToolSpeech(item); }
         this.activeAt = Date.now();
         if (item.who === 'caller' && (this.endOnMailbox(item.text) || this.endOnFirstTurnMailbox(item.text))) break;
@@ -481,6 +523,7 @@ export class PhoneAudio {
         if (this.handover && item.text === this.handover.text) this.handover.heard = true;
         break;
       case 'audio_done':
+        if (this.opening) this.opening.speaking = false;
         // the reply to the handover note has been sent: once Twilio has played it, the caller is moved
         if (this.handover?.spoke && !this.handover.marked) {
           this.handover.marked = true;
@@ -498,6 +541,7 @@ export class PhoneAudio {
         if (item.id || item.request) this.cancelTools(false, item.request, item.id);
         break;
       case 'interrupted':
+        this.openingHeard(); if (this.opening) this.opening.speaking = false;
         this.cancelTools(true); this.turn++;
         // The caller talked over the model: what Twilio has queued would play after they stopped.
         this.speakingUntil = this.playedUntil = this.soundUntil = 0;
