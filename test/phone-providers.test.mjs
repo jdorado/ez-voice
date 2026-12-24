@@ -1665,6 +1665,15 @@ const openings = {
     await c.frames(c.low, 1800); assert.equal(c.asks(), 1);
     await c.end();
   },
+  'a low voice the provider follows is never talked over, however long': async () => {
+    const c = await opening();
+    await c.frames(c.quiet, 800);
+    for (let i = 0; i < 7; i++) { await c.frames(c.low, 1500); c.server({inputTranscription: {text: 'and '}}); }
+    assert.equal(c.asks(), 0);
+    await c.frames(c.quiet, 2200); assert.equal(c.asks(), 0);
+    await c.frames(c.quiet, 600); assert.equal(c.asks(), 1);
+    await c.end();
+  },
   'clicks on a quiet line do not hold it': async () => {
     const c = await opening();
     for (let i = 0; i < 3; i++) { await c.frames(c.quiet, 850); c.phone.input(c.low); }

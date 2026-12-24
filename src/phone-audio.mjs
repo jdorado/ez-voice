@@ -234,12 +234,12 @@ export class PhoneAudio {
     if (o === undefined) this.opening = this.config.greet ? {begun: now, quietFrom: now, frameAt: -Infinity, soundAt: -Infinity, soundMs: 0, asks: 0, asked: false, heard: false, speaking: true} : null;
     else if (o && !o.speaking) this.opening = o.asked && !o.heard ? Object.assign(o, {asked: false, speaking: true}) : null;
   }
-  // The provider heard the caller (their words, or a reply they cut off), however low their voice on the line. Once an ask has been
+  // The provider heard the caller (their words, or a reply they cut off), however low their voice on the line: the quiet starts over. Once an ask has been
   // answered aloud, that reply was theirs, and the opening is over.
   openingHeard() {
     const o = this.opening;
     if (o?.asks && !o.asked) this.opening = null;
-    else if (o) Object.assign(o, {heard: true, soundAt: Date.now()});
+    else if (o) Object.assign(o, {heard: true, soundAt: Date.now(), quietFrom: Date.now()});
   }
   // A placed call's opening on a line without a fixed opener (see HELLO_MAX_MS): the callee's voice for at least OPENER_HELLO_MS, then
   // OPENER_QUIET_MS of quiet, as the opener lines hear a hello. Asked once, and only while the model has not begun a reply of its own
