@@ -34,11 +34,11 @@ const NUDGE_MS = 2500;
 // voice is then taken for its echo, so no nudge follows, and the provider may drop their words). Of 115 callers who stayed through the
 // greeting, 47 then heard 3 s or more of nothing and 28 left in it; one said "I'm calling." over it and got 5 s of silence (Quarre,
 // 2026-12-17 to 12-24). After OPENING_QUIET_MS of quiet the model is asked to speak again, OPENING_ASKS times at most, the second after
-// twice as long. The quiet starts over with anything the model does (speech still playing, a reply on its way, a tool call) and lasts
-// NUDGE_MS after a sound that may be a low voice (OPENING_VOICE_RMS, about -45 dBFS), so nobody is talked over; sound without a pause for
-// OPENING_NOISE_MS is the line, not a person. The opening ends with the first reply to a caller who was heard, or with a clear voice after
-// the greeting, which the nudge answers.
-const OPENING_QUIET_MS = 2000, OPENING_ASKS = 2, OPENING_VOICE_RMS = 180, OPENING_HEARD_MS = 250, OPENING_PAUSE_MS = 800, OPENING_NOISE_MS = 6000;
+// twice as long. The quiet starts over with anything the model does (speech still playing, a reply on its way, a tool call), and a sound
+// that may be a low voice (OPENING_VOICE_RMS, about -45 dBFS, for OPENING_SOUND_MS) holds the ask for NUDGE_MS after it, so nobody is
+// talked over; a line that is never quiet holds it OPENING_NOISE_MS at most. The opening ends with the model's first reply that is not to
+// an ask, with its reply to an ask once the caller was heard, or with a clear voice after the greeting, which the nudge answers.
+const OPENING_QUIET_MS = 2000, OPENING_ASKS = 2, OPENING_VOICE_RMS = 180, OPENING_SOUND_MS = 100, OPENING_HEARD_MS = 250, OPENING_PAUSE_MS = 800, OPENING_NOISE_MS = 6000;
 // A placed call on such a line (no fixed opener: the model writes its first words) opens when the callee's hello ends: told it placed
 // the call, the model speaks at once. Left to Gemini 4 Live's own turn detection, a short "Hello?" went unanswered on 18 of 33 placed
 // calls until the nudge (a median 3.8 s from the hello to our first word; 10 of the 33 owners hung up within 10 s, most mid-opening), and
@@ -216,23 +216,31 @@ export class PhoneAudio {
     if (this.voiceAt > o.begun) return void (this.opening = null);
     const playing = now < (this.soundUntil ?? 0) + ECHO_TAIL_MS, level = voiceLevel(payload);
     if (level >= (playing ? BARGE_RMS : OPENING_VOICE_RMS)) { // over the model's speech only a loud voice is not its echo
-      if (now - (o.soundAt ?? -Infinity) > OPENING_PAUSE_MS) Object.assign(o, {soundFrom: now, soundMs: 0});
-      o.soundAt = now; o.soundMs += Buffer.from(payload, 'base64').length / 8;
+      if (now - o.frameAt > OPENING_PAUSE_MS) o.soundMs = 0;
+      o.frameAt = now; o.soundMs += Buffer.from(payload, 'base64').length / 8;
+      if (o.soundMs >= OPENING_SOUND_MS) o.soundAt = now;
       if (o.soundMs >= OPENING_HEARD_MS) o.heard = true;
     }
     if (o.speaking || this.adapter.responding || this.pendingTools.size || this.endingAt || !this.usable || now < (this.soundUntil ?? 0)) return void (o.quietFrom = now);
-    if (o.asks >= OPENING_ASKS || now - o.quietFrom < OPENING_QUIET_MS * (o.asks + 1)) return;
-    if (now - (o.soundAt ?? -Infinity) < NUDGE_MS && o.soundAt - o.soundFrom < OPENING_NOISE_MS) return;
-    o.quietFrom = now; this.stats.openingAsks = ++o.asks;
+    const over = now - o.quietFrom - OPENING_QUIET_MS * (o.asks + 1);
+    if (o.asks >= OPENING_ASKS || over < 0 || (now - o.soundAt < NUDGE_MS && over < OPENING_NOISE_MS)) return;
+    o.quietFrom = now; o.asked = true; this.stats.openingAsks = ++o.asks;
     for (const message of this.adapter.nudge({opening: true})) this.send(message);
   }
-  // The model's sound, during an answered call's opening: the greeting begins it, and a reply to a caller who was heard ends it.
+  // The model's sound: an answered call's greeting begins the opening. A later reply ends it, for the model answered something it heard,
+  // whatever this side made out; only a reply to an ask, with the caller still unheard, leaves it open.
   openingSound(now) {
-    if (this.opening === undefined) this.opening = this.config.greet ? {begun: now, quietFrom: now, asks: 0, heard: false, speaking: true} : null;
-    else if (this.opening && !this.opening.speaking) this.opening = this.opening.heard ? null : Object.assign(this.opening, {speaking: true});
+    const o = this.opening;
+    if (o === undefined) this.opening = this.config.greet ? {begun: now, quietFrom: now, frameAt: -Infinity, soundAt: -Infinity, soundMs: 0, asks: 0, asked: false, heard: false, speaking: true} : null;
+    else if (o && !o.speaking) this.opening = o.asked && !o.heard ? Object.assign(o, {asked: false, speaking: true}) : null;
   }
-  // The provider heard the caller (their words, or a reply they cut off), however low their voice on the line.
-  openingHeard() { if (this.opening) Object.assign(this.opening, {heard: true, soundAt: Date.now(), soundFrom: Date.now(), soundMs: 0}); }
+  // The provider heard the caller (their words, or a reply they cut off), however low their voice on the line. Once an ask has been
+  // answered aloud, that reply was theirs, and the opening is over.
+  openingHeard() {
+    const o = this.opening;
+    if (o?.asks && !o.asked) this.opening = null;
+    else if (o) Object.assign(o, {heard: true, soundAt: Date.now()});
+  }
   // A placed call's opening on a line without a fixed opener (see HELLO_MAX_MS): the callee's voice for at least OPENER_HELLO_MS, then
   // OPENER_QUIET_MS of quiet, as the opener lines hear a hello. Asked once, and only while the model has not begun a reply of its own
   // (its late transcript of the hello is no reply: on the 2026-12-15 call it arrived, and the model still waited for the nudge).

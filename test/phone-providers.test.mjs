@@ -1661,8 +1661,41 @@ const openings = {
   },
   'a line that is never quiet is still picked up': async () => {
     const c = await opening();
-    await c.frames(c.low, 5000); assert.equal(c.asks(), 0);
-    await c.frames(c.low, 2300); assert.equal(c.asks(), 1);
+    await c.frames(c.low, 7000); assert.equal(c.asks(), 0);
+    await c.frames(c.low, 1800); assert.equal(c.asks(), 1);
+    await c.end();
+  },
+  'clicks on a quiet line do not hold it': async () => {
+    const c = await opening();
+    for (let i = 0; i < 3; i++) { await c.frames(c.quiet, 850); c.phone.input(c.low); }
+    assert.equal(c.asks(), 1); await c.end();
+  },
+  'noise that comes and goes holds it for a bounded time': async () => {
+    const c = await opening();
+    for (let i = 0; i < 4; i++) { await c.frames(c.low, 200); await c.frames(c.quiet, 1500); }
+    assert.equal(c.asks(), 0);
+    await c.frames(c.low, 200); await c.frames(c.quiet, 1500); assert.equal(c.asks(), 1);
+    await c.end();
+  },
+  'a low answer under the greeting that the model took: over, though this side never heard it': async () => {
+    const c = await opening({greetingMs: 1000});
+    await c.frames(c.quiet, 400); await c.frames(c.low, 500); await c.frames(c.quiet, 1100);
+    c.says(1000); await c.frames(c.quiet, 700); c.server({inputTranscription: {text: 'hi'}});
+    await c.frames(c.quiet, 5500); assert.equal(c.asks(), 0);
+    await c.end();
+  },
+  'a short low "yes" that the model took: over': async () => {
+    const c = await opening();
+    await c.frames(c.quiet, 1200); await c.frames(c.low, 160); await c.frames(c.quiet, 800);
+    c.says(500); await c.frames(c.quiet, 700); c.server({inputTranscription: {text: 'yes'}});
+    await c.frames(c.quiet, 5500); assert.equal(c.asks(), 0);
+    await c.end();
+  },
+  'words the provider reports after the reply to an ask: no second ask': async () => {
+    const c = await opening();
+    await c.frames(c.quiet, 2300); assert.equal(c.asks(), 1);
+    c.says(300); await c.frames(c.quiet, 500); c.server({inputTranscription: {text: 'yes'}});
+    await c.frames(c.quiet, 5500); assert.equal(c.asks(), 1);
     await c.end();
   },
   'a reply on its way is not interrupted': async () => {
